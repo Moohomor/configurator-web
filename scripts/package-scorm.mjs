@@ -361,19 +361,19 @@ if (targets.includes("embed")) {
  */
 function makeZip(srcDir, outPath) {
   if (existsSync(outPath)) rmSync(outPath, { force: true });
-  try {
-    execFileSync(
-      "python",
-      [
-        "-c",
-        "import zipfile,os,sys; src,out=sys.argv[1],sys.argv[2]; z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),src).replace(chr(92),'/')) for r,_,fs in os.walk(src) for f in fs]; z.close()",
-        srcDir,
-        outPath,
-      ],
-      { cwd: ROOT, stdio: "ignore" },
-    );
-  } catch {
-    /* ниже проверяем existsSync и, если надо, подсказываем вручную */
+  const pythonArgs = [
+    "-c",
+    "import zipfile,os,sys; src,out=sys.argv[1],sys.argv[2]; z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),src).replace(chr(92),'/')) for r,_,fs in os.walk(src) for f in fs]; z.close()",
+    srcDir,
+    outPath,
+  ];
+  for (const python of ["python", "python3"]) {
+    try {
+      execFileSync(python, pythonArgs, { cwd: ROOT, stdio: "ignore" });
+      break;
+    } catch {
+      /* Пробуем следующее имя интерпретатора. */
+    }
   }
   return existsSync(outPath);
 }

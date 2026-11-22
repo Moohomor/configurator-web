@@ -396,6 +396,94 @@ function initScene() {
   mouse = new THREE.Vector2();
 }
 
+function applyEmbeddedVertexColors(mesh: THREE.Mesh) {
+  if (!mesh.geometry.attributes.color) return;
+
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  materials.forEach((material) => {
+    if (material instanceof THREE.MeshStandardMaterial) {
+      material.vertexColors = true;
+      material.needsUpdate = true;
+    }
+  });
+}
+
+function applyMetro2020FallbackColors(mesh: THREE.Mesh) {
+  const colors: Record<string, number> = {
+    "Bel-Plast": 0xd8dadb,
+    "bel": 0xdfe1e2,
+    "White": 0xe8e9ea,
+    "Plast1": 0xd7d9da,
+    "plastic": 0xd8d9da,
+    "Gray": 0x77797a,
+    "Gray-Xpom": 0x77797a,
+    "Gray.001": 0x77797a,
+    "A1": 0xd8dadb,
+    "Bak1": 0x8f9496,
+    "Bak2": 0x8f9496,
+    "Telega": 0x5f6263,
+    "Prujini": 0x555858,
+    "AKB": 0x404244,
+    "BRU": 0x404244,
+    "Inverter": 0x5f6263,
+    "INV-Kond": 0x5f6263,
+    "Compressor": 0x77797a,
+    "Osushitel": 0x77797a,
+    "PSN": 0x77797a,
+    "Kreslo": 0x4a5663,
+    "POL": 0x77797a,
+    "KondKab": 0x9a9da0,
+    "Kond-Salon": 0xd7d9da,
+    "3Grani": 0xbfc2c3,
+    "StekloObogredBox": 0x18334a,
+    "BLUE": 0x003cb3,
+    "Red": 0xc62828,
+    "Rezina": 0x171717,
+    "Rezina1": 0x171717,
+    "Black": 0x111111,
+    "BLACK": 0x111111,
+    "Dark": 0x111111,
+    "Glass": 0x18334a,
+    "BLACK-Glass": 0x18334a,
+    "Xpom": 0x18334a,
+  };
+
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  materials.forEach((material) => {
+    if (!(material instanceof THREE.MeshStandardMaterial)) return;
+    const fallback = colors[material.name];
+    if (fallback === undefined) return;
+    material.color.setHex(fallback);
+    material.needsUpdate = true;
+  });
+}
+
+function fixIvolgaMaterialTransparency(mesh: THREE.Mesh) {
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  materials.forEach((material) => {
+    if (material.name === "Стекло" || material.name === "Орнамент") return;
+
+    material.transparent = false;
+    material.depthWrite = true;
+    material.opacity = 1;
+    material.needsUpdate = true;
+  });
+}
+
+function fixIvolgaBlackBodyBand(mesh: THREE.Mesh) {
+  if (mesh.name !== "sub_shape_547001") return;
+
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  materials.forEach((material) => {
+    if (!(material instanceof THREE.MeshStandardMaterial)) return;
+    material.map = null;
+    material.color.setHex(0x92999d);
+    material.transparent = false;
+    material.depthWrite = true;
+    material.needsUpdate = true;
+  });
+}
+
 function loadModel() {
   const loader = new GLTFLoader();
 
@@ -424,6 +512,14 @@ function loadModel() {
         if (child instanceof THREE.Mesh) {
           child.castShadow = true;
           child.receiveShadow = true;
+          applyEmbeddedVertexColors(child);
+          if (props.modelPath.includes("81-775/81-775.glb")) {
+            applyMetro2020FallbackColors(child);
+          }
+          if (props.modelPath.includes("models/ivolga3/")) {
+            fixIvolgaMaterialTransparency(child);
+            fixIvolgaBlackBodyBand(child);
+          }
           const part: ModelPart = {
             name: child.name || "Unnamed",
             materialName: child.material?.name || "default",
@@ -630,11 +726,6 @@ function applyTexturePack(pack: TexturePack) {
       (part.mesh as any).baseMaterial ?? (part.mesh as any).originalMaterial;
     const material = baseMaterial.clone();
 
-    material.map = null;
-    material.metalnessMap = null;
-    material.roughnessMap = null;
-    material.normalMap = null;
-    material.alphaMap = null;
     material.transparent = baseMaterial.transparent;
     material.opacity = baseMaterial.opacity;
     material.side = baseMaterial.side;
