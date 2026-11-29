@@ -277,9 +277,10 @@ test.describe("учёт заданий", () => {
 
     // Пользователь вернулся и отметил ещё одно задание.
     const before = Number((await cmiValues(page))["cmi.score.raw"]);
+    // Выбор детали в дереве: клик по строке меша посылает part-selected.
     await page
       .frameLocator("#sco")
-      .locator(".part-info")
+      .locator(".pt-row.mesh")
       .first()
       .click({ timeout: 30_000 });
     await expect
