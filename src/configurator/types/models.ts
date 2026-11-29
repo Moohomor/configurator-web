@@ -25,6 +25,8 @@ export interface TexturePack {
   id: string;
   name: string;
   path: string;
+  /** Соответствие имени материала ASCII-имени файла в паке. */
+  textureMap?: Record<string, string>;
 }
 
 export interface ModelPart {
@@ -32,6 +34,8 @@ export interface ModelPart {
   id: string;
   name: string;
   materialName: string;
+  /** Имя исходной текстуры из glTF; ключ подбора файла текстур-пака. */
+  textureSource?: string;
   mesh?: any;
   description?: string;
   metadata?: Record<string, any>;
