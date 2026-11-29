@@ -63,6 +63,9 @@ const ctx = reactive<PartsTreeContext>({
     const next = new Set(ctx.expanded);
     if (!next.delete(id)) next.add(id);
     ctx.expanded = next;
+    // Раскрываемый/сворачиваемый узел остаётся на месте — он и должен быть
+    // точкой входа для Tab, иначе фокус мог уйти со снятой с экрана строки.
+    ctx.focusedId = id;
   },
   selectNode(id) {
     const part = partById.value.get(id);

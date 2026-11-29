@@ -47,6 +47,8 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   const hiddenNodeIds = shallowRef<Set<string>>(new Set());
   /** id узла → id родителя (для показа предков и подсчёта видимости). */
   let parentById = new Map<string, string | null>();
+  /** id узла → id прямых потомков (для показа всего поддерева группы). */
+  let childrenById = new Map<string, string[]>();
   const selectedPart = ref<ModelPart | null>(null);
   const selectedTexturePack = ref<TexturePack | null>(
     model.texturePacks?.[0] ?? null,
@@ -86,6 +88,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   function indexTree(nodes: PartNode[], parent: string | null): void {
     for (const node of nodes) {
       parentById.set(node.id, parent);
+      childrenById.set(node.id, node.children.map((child) => child.id));
       indexTree(node.children, node.id);
     }
   }
@@ -111,6 +114,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     parts.splice(0, parts.length, ...loaded.map((part) => ({ ...part, visible: true })));
     partTree.value = tree;
     parentById = new Map();
+    childrenById = new Map();
     indexTree(tree, null);
     hiddenNodeIds.value = new Set();
     // 3D-сцена загружена целиком — событие для SCORM-слоя.
@@ -134,12 +138,20 @@ export function useConfigurator(options: UseConfiguratorOptions) {
    */
   function toggleNodeVisibility(id: string): void {
     const next = new Set(hiddenNodeIds.value);
-    if (next.has(id)) {
+    if (!isNodeEffectivelyVisible(id)) {
+      // Показ: убираем узел, его предков и всё поддерево — иначе после
+      // «Скрыть все» раскрытая группа оказалась бы пустой.
       next.delete(id);
       for (let cur = parentById.get(id); cur; cur = parentById.get(cur)) {
         next.delete(cur);
       }
+      const revealSubtree = (nodeId: string): void => {
+        next.delete(nodeId);
+        for (const child of childrenById.get(nodeId) ?? []) revealSubtree(child);
+      };
+      revealSubtree(id);
     } else {
+      // three.js скрывает поддерево вместе с узлом — достаточно самого id.
       next.add(id);
     }
     hiddenNodeIds.value = next;

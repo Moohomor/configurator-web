@@ -334,16 +334,6 @@ function setPreset(key: string) {
   border: 2px solid #ddd;
 }
 
-
-
-
-
-
-
-
-
-
-
 .visibility-toggle {
   flex-shrink: 0;
   width: 32px;

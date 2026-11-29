@@ -25,7 +25,7 @@
         type="button"
         class="pt-twisty"
         tabindex="-1"
-        aria-hidden="true"
+        :aria-label="isExpanded ? `Свернуть ${node.name}` : `Развернуть ${node.name}`"
         @click.stop="ctx.toggleExpand(node.id)"
       >
         <svg viewBox="0 0 16 16" width="12" height="12" :class="{ open: isExpanded }">
@@ -51,11 +51,11 @@
         type="button"
         class="pt-eye"
         tabindex="-1"
-        :aria-label="ownHidden ? `Показать ${node.name}` : `Скрыть ${node.name}`"
-        :title="ownHidden ? 'Показать' : 'Скрыть'"
+        :aria-label="effectiveHidden ? `Показать ${node.name}` : `Скрыть ${node.name}`"
+        :title="effectiveHidden ? 'Показать' : 'Скрыть'"
         @click.stop="ctx.toggleVisibility(node.id)"
       >
-        <svg v-if="!ownHidden" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <svg v-if="!effectiveHidden" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
           <path
             d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8z"
             fill="none" stroke="currentColor" stroke-width="1.2"
@@ -102,6 +102,8 @@ const ctx = inject(partsTreeKey)!;
 const hasChildren = computed(() => props.node.children.length > 0);
 const isExpanded = computed(() => ctx.expanded.has(props.node.id));
 const ownHidden = computed(() => ctx.hiddenNodeIds.has(props.node.id));
+// Глаз должен показывать фактическую видимость в 3D: предок может быть скрыт.
+const effectiveHidden = computed(() => ownHidden.value || props.ancestorHidden);
 
 // Roving tabindex: в дерево заходим одним Tab, дальше — стрелками.
 // Пока фокус не ставили, точкой входа служит выбранная деталь или первый узел.
@@ -172,6 +174,12 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <style>
+/* Обёртка не должна попадать в дерево доступности: role=treeitem обязан
+   быть потомком role=tree / role=group. */
+.pt-node {
+  display: contents;
+}
+
 .pt-row {
   display: flex;
   align-items: center;
