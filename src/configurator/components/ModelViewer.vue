@@ -700,6 +700,7 @@ function applyTexturePack(pack: TexturePack) {
     texturePath.startsWith("http")
       ? texturePath
       : new URL(texturePath, document.baseURI).href;
+  const aliases = pack.textureMap ?? {};
   const buildTextureCandidates = (
     part: ModelPart,
     suffixes: string[],
@@ -709,8 +710,8 @@ function applyTexturePack(pack: TexturePack) {
     // PBR-мапы — по имени материала. Ограничиваем подбор по картинке только
     // цветом, иначе каждый материал генерировал бы лишние 404-запросы.
     const keys = useSourceTexture
-      ? getTextureLookupNames(part.materialName, part.textureSource)
-      : [part.materialName];
+      ? getTextureLookupNames(part.materialName, part.textureSource, aliases)
+      : getTextureLookupNames(part.materialName, undefined, aliases);
     const seen = new Set<string>();
     const paths: string[] = [];
     for (const key of keys) {

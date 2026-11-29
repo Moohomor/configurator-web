@@ -10,6 +10,10 @@
  * GLTFLoader сохраняет URI картинки в `texture.name` (GLTFLoader.js:3219).
  * Используем его первым, имя материала оставляем фолбэком для GLB со
  * встроенными текстурами, где `texture.name` пустой.
+ *
+ * У моделей со встроенными картинками (tem23, ivolga3) имена материалов
+ * кириллические, а файлы пака переименованы в ASCII. Явный `textureMap`
+ * из каталога сопоставляет имя материала с ASCII-именем файла.
  */
 const TEXTURE_SUFFIXES = [
   "baseColor",
@@ -28,8 +32,9 @@ const TEXTURE_SUFFIXES = [
 export function getTextureLookupNames(
   materialName: string,
   sourceTextureName?: string,
+  aliases: Record<string, string> = {},
 ): string[] {
-  const keys: string[] = [];
+  const baseKeys: string[] = [];
 
   if (sourceTextureName) {
     const file = sourceTextureName.split(/[\\/]/).pop() ?? sourceTextureName;
@@ -39,9 +44,20 @@ export function getTextureLookupNames(
       lower.endsWith(`_${s.toLowerCase()}`),
     );
     const key = suffix ? stem.slice(0, -(suffix.length + 1)) : stem;
-    if (key) keys.push(key);
+    if (key) baseKeys.push(key);
   }
 
-  if (materialName && !keys.includes(materialName)) keys.push(materialName);
+  if (materialName && !baseKeys.includes(materialName)) {
+    baseKeys.push(materialName);
+  }
+
+  // Явный алиас идёт первым: под ним лежат переименованные в ASCII файлы.
+  // Само имя материала остаётся запасным ключом для старых паков.
+  const keys: string[] = [];
+  for (const base of baseKeys) {
+    const alias = aliases[base];
+    if (alias && !keys.includes(alias)) keys.push(alias);
+    if (!keys.includes(base)) keys.push(base);
+  }
   return keys;
 }

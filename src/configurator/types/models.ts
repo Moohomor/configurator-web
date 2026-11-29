@@ -25,6 +25,8 @@ export interface TexturePack {
   id: string;
   name: string;
   path: string;
+  /** Соответствие имени материала ASCII-имени файла в паке. */
+  textureMap?: Record<string, string>;
 }
 
 export interface ModelPart {

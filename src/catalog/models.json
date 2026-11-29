@@ -143,7 +143,17 @@
       {
         "id": "default",
         "name": "Обычный",
-        "path": "models/tem23/textures"
+        "path": "models/tem23/textures",
+        "textureMap": {
+          "Лого 2050 лаб": "logo2050",
+          "Лого 2050 лаб вар 2": "logo2050_alt",
+          "ЛОГО тмх": "tmh_logo",
+          "ЛОГО тмх вар 2": "tmh_logo_alt",
+          "Лого бмз": "bmz_logo",
+          "ЛОГО бмз вар 2": "bmz_logo_alt",
+          "Динамик": "dynamic",
+          "Паттерн": "pattern"
+        }
       }
     ]
   },
@@ -390,7 +400,23 @@
       {
         "id": "default",
         "name": "Обычный",
-        "path": "models/ivolga3/textures"
+        "path": "models/ivolga3/textures",
+        "textureMap": {
+          "RAL 7047": "ral7047",
+          "RAL 7016": "ral7016",
+          "RAL 7016.001": "ral7016",
+          "RAL 7016.002": "ral7016",
+          "RAL 7016.003": "ral7016",
+          "RAL 7016.004": "ral7016",
+          "Металл": "metal",
+          "Цвет дверей": "ral7047",
+          "RAL 3028": "ral3028",
+          "RAL 5007": "ral5007",
+          "RAL 9003": "ral9003",
+          "RAL 9005": "ral9005",
+          "RAL 3026": "ral3026",
+          "Орнамент": "ornament"
+        }
       }
     ]
   },
