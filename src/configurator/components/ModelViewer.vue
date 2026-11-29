@@ -23,6 +23,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { ModelPart, TexturePack } from "../types/models";
 import { clampAnimationTime, isPlayableClip } from "../animation/playback";
+import { getTextureLookupNames } from "../textures/keys";
 
 interface Props {
   modelPath: string;
@@ -484,6 +485,16 @@ function fixIvolgaBlackBodyBand(mesh: THREE.Mesh) {
   });
 }
 
+function getSourceTextureName(
+  material: THREE.Material | THREE.Material[] | undefined,
+): string | undefined {
+  const first = Array.isArray(material) ? material[0] : material;
+  if (!(first instanceof THREE.MeshStandardMaterial)) return undefined;
+  // GLTFLoader пишет сюда URI картинки для внешних glTF-текстур; у GLB
+  // со встроенными картинками имя пустое — тогда работает фолбэк на материал.
+  return first.map?.name || undefined;
+}
+
 function loadModel() {
   const loader = new GLTFLoader();
 
@@ -523,6 +534,7 @@ function loadModel() {
           const part: ModelPart = {
             name: child.name || "Unnamed",
             materialName: child.material?.name || "default",
+            textureSource: getSourceTextureName(child.material),
             mesh: child,
             // Извлечь описание из userData если есть
             description: child.userData?.description,
@@ -689,9 +701,29 @@ function applyTexturePack(pack: TexturePack) {
       ? texturePath
       : new URL(texturePath, document.baseURI).href;
   const buildTextureCandidates = (
-    materialName: string,
+    part: ModelPart,
     suffixes: string[],
-  ) => suffixes.map((suffix) => `${pack.path}/${materialName}${suffix}`);
+    useSourceTexture = false,
+  ) => {
+    // baseColor в пакетах ed4m назван по исходной картинке, а дополнительные
+    // PBR-мапы — по имени материала. Ограничиваем подбор по картинке только
+    // цветом, иначе каждый материал генерировал бы лишние 404-запросы.
+    const keys = useSourceTexture
+      ? getTextureLookupNames(part.materialName, part.textureSource)
+      : [part.materialName];
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const key of keys) {
+      for (const suffix of suffixes) {
+        const candidate = `${pack.path}/${key}${suffix}`;
+        if (!seen.has(candidate)) {
+          seen.add(candidate);
+          paths.push(candidate);
+        }
+      }
+    }
+    return paths;
+  };
   const loadFirstAvailableTexture = (
     texturePaths: string[],
     onLoad: (texture: THREE.Texture) => void,
@@ -736,22 +768,35 @@ function applyTexturePack(pack: TexturePack) {
     (part.mesh as any).originalMaterial = material;
 
     loadFirstAvailableTexture(
-      buildTextureCandidates(part.materialName, [
-        "_baseColor.png",
-        "_baseColor.jpg",
-        "_albedo.png",
-        "_albedo.jpg",
-      ]),
+      buildTextureCandidates(
+        part,
+        [
+          "_baseColor.png",
+          "_baseColor.jpg",
+          "_albedo.png",
+          "_albedo.jpg",
+        ],
+        true,
+      ),
       (texture) => {
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.flipY = false;
         material.map = texture;
         material.needsUpdate = true;
       },
+      () => {
+        // Только для деталей с исходной текстурой: у остальных отсутствие
+        // файла в пакете ожидаемо, и предупреждение было бы шумом.
+        if (!part.textureSource) return;
+        console.warn(
+          `[текстур-пак] ${pack.name}: нет baseColor для "${part.name}" ` +
+            `(материал "${part.materialName}", исходная текстура "${part.textureSource}")`,
+        );
+      },
     );
 
     loadFirstAvailableTexture(
-      buildTextureCandidates(part.materialName, ["_metallic.png", "_metallic.jpg"]),
+      buildTextureCandidates(part, ["_metallic.png", "_metallic.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.metalness = 1;
@@ -761,7 +806,7 @@ function applyTexturePack(pack: TexturePack) {
     );
 
     loadFirstAvailableTexture(
-      buildTextureCandidates(part.materialName, [
+      buildTextureCandidates(part, [
         "_roughness.png",
         "_roughness.jpg",
       ]),
@@ -774,7 +819,7 @@ function applyTexturePack(pack: TexturePack) {
     );
 
     loadFirstAvailableTexture(
-      buildTextureCandidates(part.materialName, ["_normal.png", "_normal.jpg"]),
+      buildTextureCandidates(part, ["_normal.png", "_normal.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.normalMap = texture;
@@ -783,7 +828,7 @@ function applyTexturePack(pack: TexturePack) {
     );
 
     loadFirstAvailableTexture(
-      buildTextureCandidates(part.materialName, ["_opacity.png", "_opacity.jpg"]),
+      buildTextureCandidates(part, ["_opacity.png", "_opacity.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.alphaMap = texture;

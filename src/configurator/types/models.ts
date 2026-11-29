@@ -30,6 +30,8 @@ export interface TexturePack {
 export interface ModelPart {
   name: string;
   materialName: string;
+  /** Имя исходной текстуры из glTF; ключ подбора файла текстур-пака. */
+  textureSource?: string;
   mesh?: any;
   description?: string;
   metadata?: Record<string, any>;
