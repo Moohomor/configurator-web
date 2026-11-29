@@ -16,14 +16,10 @@ test("синий пакет ed4m закрывает все материалы", 
   });
 
   await page.goto("/lesson-ed4m_car.html");
-  const tab = page.getByRole("button", {
-    name: "Открыть панель конфигуратора",
-  });
-  if (await tab.count()) await tab.click();
-  await expect(page.getByText("ed431m_door1_3")).toBeVisible({ timeout: 60_000 });
 
-  // Пакет "Синий" выбран по умолчанию (первый в models.json).
-  await expect.poll(() => baseColors.size).toBe(15);
+  // Пакет "Синий" выбран по умолчанию (первый в models.json). Ждём не UI
+  // сайдбара (список деталей стал деревом), а сами запросы текстур.
+  await expect.poll(() => baseColors.size, { timeout: 90_000 }).toBe(15);
   expect(baseColors).toContain("Mat_streakc.029_baseColor.png");
   expect(baseColors).toContain("Mat_streakc.031_baseColor.png");
 });
