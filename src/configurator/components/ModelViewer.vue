@@ -29,7 +29,6 @@ interface Props {
   modelPath: string;
   selectedPart: ModelPart | null;
   selectedTexturePack: TexturePack | null;
-  /** id скрытых узлов иерархии (Object3D.uuid). */
   hiddenNodeIds: Set<string>;
   focusOnSelectedPart?: boolean;
   isAnimationPlaying?: boolean;
@@ -38,6 +37,7 @@ interface Props {
   animationLoop?: boolean;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
+  showLightingUI?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -63,20 +63,22 @@ let directionalLight: THREE.DirectionalLight;
 let lightHelperGroup: THREE.Group;
 let lightSprite: THREE.Sprite;
 let lightLine: THREE.Line;
+let shadowPlane: THREE.Mesh;
 
 const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
 
-// Переменные для анимации
 let mixer: THREE.AnimationMixer | null = null;
 let currentAction: THREE.AnimationAction | null = null;
 let currentDuration = 0;
 let clock: THREE.Clock;
 
 const parts: ModelPart[] = [];
-// Так как модель принудительно центрируется в сцене (см. loadModel),
-// базовый pivot для вращения по умолчанию - мировой (0,0,0).
 const defaultOrbitTarget = new THREE.Vector3(0, 0, 0);
+
+// Локальное состояние освещения (синхронизируется с localStorage и событиями)
+const LIGHTING_UI_KEY = 'configurator:showLightingUI';
+const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
 
 onMounted(() => {
   clock = new THREE.Clock();
@@ -86,12 +88,16 @@ onMounted(() => {
   window.addEventListener("resize", onWindowResize);
   containerRef.value?.addEventListener("click", onCanvasClick);
   containerRef.value?.addEventListener("mousemove", onMouseMove);
+
+  // Слушаем события от ConfigSidebar
+  window.addEventListener('configurator:lighting-ui', onLightingUIEvent);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("resize", onWindowResize);
   containerRef.value?.removeEventListener("click", onCanvasClick);
   containerRef.value?.removeEventListener("mousemove", onMouseMove);
+  window.removeEventListener('configurator:lighting-ui', onLightingUIEvent);
   
   cancelAnimationFrame(animationId);
   if (mixer) {
@@ -102,22 +108,53 @@ onBeforeUnmount(() => {
   controls.dispose();
 });
 
-// Обработка движения мыши для тултипа
+function onLightingUIEvent(e: Event) {
+  const value = (e as CustomEvent).detail === true;
+  showLightingUI.value = value;
+  applyLightingUI(value);
+}
+
+function applyLightingUI(enabled: boolean) {
+  if (!renderer) return;
+  renderer.shadowMap.enabled = enabled;
+  renderer.shadowMap.needsUpdate = true;
+  
+  if (directionalLight) {
+    directionalLight.castShadow = enabled;
+    directionalLight.intensity = enabled ? 0.8 : 0;
+  }
+  
+  if (shadowPlane) {
+    shadowPlane.visible = enabled;
+    shadowPlane.receiveShadow = enabled;
+  }
+  
+  if (lightHelperGroup) {
+    lightHelperGroup.visible = enabled && (props.showLightHelper ?? true);
+  }
+  
+  if (enabled && model) {
+    model.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
+    });
+  }
+}
+
 function onMouseMove(event: MouseEvent) {
   if (!containerRef.value || !model) return;
 
   const rect = containerRef.value.getBoundingClientRect();
   
-  // Обновляем координаты для Raycaster (нормализованные -1..1)
   mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
   mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-  // Обновляем позицию тултипа в пикселях (с небольшим отступом от курсора)
   tooltipPos.x = event.clientX - rect.left + 15;
   tooltipPos.y = event.clientY - rect.top + 15;
 
   raycaster.setFromCamera(mouse, camera);
-  // Скрытые узлы raycaster не пропускает сам — отфильтровываем вручную.
   const intersects = raycaster
     .intersectObjects(model.children, true)
     .filter((hit) => isEffectivelyVisible(hit.object));
@@ -171,7 +208,6 @@ watch(
   { deep: true },
 );
 
-// Пауза не перематывает: с нуля начинается только повтор после конца.
 watch(
   () => props.isAnimationPlaying,
   (isPlaying) => {
@@ -185,15 +221,13 @@ watch(
   },
 );
 
-// Сюда приходят только явные перемотки. Привязывать проп к текущему
-// времени нельзя: тогда каждый кадр откатывал бы микшер назад.
 watch(
   () => props.animationTime,
   (time) => {
     if (!mixer || !currentAction || time === undefined) return;
     const position = clampAnimationTime(time, currentDuration);
     currentAction.time = position;
-    mixer.update(0); // Поза применяется и на паузе.
+    mixer.update(0);
     emit("animationTimeUpdate", position);
   },
   { flush: "sync" },
@@ -225,7 +259,6 @@ function onAnimationFinished() {
   emit("animationFinished");
 }
 
-// Позиция источника света
 watch(
   () => props.lightPosition,
   (pos) => {
@@ -246,12 +279,22 @@ watch(
   { deep: true },
 );
 
-// Видимость хелпера источника света
 watch(
   () => props.showLightHelper,
   (visible) => {
     if (lightHelperGroup) {
       lightHelperGroup.visible = visible ?? true;
+    }
+  },
+);
+
+// Реагируем на изменение showLightingUI из props (на случай если придёт извне)
+watch(
+  () => props.showLightingUI,
+  (enabled) => {
+    if (enabled !== undefined && enabled !== showLightingUI.value) {
+      showLightingUI.value = enabled;
+      applyLightingUI(enabled);
     }
   },
 );
@@ -264,7 +307,6 @@ function createSunTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d")!;
   const cx = size / 2, cy = size / 2;
 
-  // Лучи
   ctx.save();
   ctx.strokeStyle = "rgba(255, 210, 60, 0.85)";
   ctx.lineWidth = 2.5;
@@ -278,7 +320,6 @@ function createSunTexture(): THREE.CanvasTexture {
   }
   ctx.restore();
 
-  // Внешнее свечение
   const glow = ctx.createRadialGradient(cx, cy, 8, cx, cy, 22);
   glow.addColorStop(0, "rgba(255, 240, 100, 1)");
   glow.addColorStop(0.5, "rgba(255, 180, 30, 0.9)");
@@ -288,7 +329,6 @@ function createSunTexture(): THREE.CanvasTexture {
   ctx.arc(cx, cy, 22, 0, Math.PI * 2);
   ctx.fill();
 
-  // Яркий центр
   const core = ctx.createRadialGradient(cx - 2, cy - 2, 0, cx, cy, 9);
   core.addColorStop(0, "rgba(255, 255, 255, 1)");
   core.addColorStop(0.6, "rgba(255, 240, 120, 1)");
@@ -304,11 +344,9 @@ function createSunTexture(): THREE.CanvasTexture {
 function initScene() {
   if (!containerRef.value) return;
 
-  // Scene
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0xf0f0f0);
 
-  // Camera
   camera = new THREE.PerspectiveCamera(
     60,
     containerRef.value.clientWidth / containerRef.value.clientHeight,
@@ -317,30 +355,26 @@ function initScene() {
   );
   camera.position.set(5, 3, 5);
 
-  // Renderer
   renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setSize(
     containerRef.value.clientWidth,
     containerRef.value.clientHeight,
   );
   renderer.setPixelRatio(window.devicePixelRatio);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Для красивых мягких краев тени
+  renderer.shadowMap.enabled = false;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   containerRef.value.appendChild(renderer.domElement);
 
-  // Controls
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
 
-  // Lights
   const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
   scene.add(ambientLight);
 
   directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
   directionalLight.position.set(5, 10, 7);
-
-  directionalLight.castShadow = true;
+  directionalLight.castShadow = false;
 
   directionalLight.shadow.mapSize.width = 2048;
   directionalLight.shadow.mapSize.height = 2048;
@@ -355,7 +389,6 @@ function initScene() {
 
   scene.add(directionalLight);
 
-  // Хелпер источника света (спрайт + линия к центру)
   lightHelperGroup = new THREE.Group();
 
   const spriteTexture = createSunTexture();
@@ -383,22 +416,25 @@ function initScene() {
   lightLine.computeLineDistances();
   lightHelperGroup.add(lightLine);
 
-  lightHelperGroup.visible = props.showLightHelper ?? true;
+  lightHelperGroup.visible = false;
   scene.add(lightHelperGroup);
 
   const planeGeometry = new THREE.PlaneGeometry(200, 200);
   const planeMaterial = new THREE.ShadowMaterial({ opacity: 0.5 });
-  const plane = new THREE.Mesh(planeGeometry, planeMaterial);
+  shadowPlane = new THREE.Mesh(planeGeometry, planeMaterial);
 
-  plane.rotation.x = -Math.PI / 2;
-  plane.position.y = 0;
-  plane.receiveShadow = true;
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0;
+  shadowPlane.visible = false;
+  shadowPlane.receiveShadow = false;
 
-  scene.add(plane);
+  scene.add(shadowPlane);
 
-  // Raycaster for picking
   raycaster = new THREE.Raycaster();
   mouse = new THREE.Vector2();
+
+  // Применяем начальное состояние освещения
+  applyLightingUI(showLightingUI.value);
 }
 
 function applyEmbeddedVertexColors(mesh: THREE.Mesh) {
@@ -494,23 +530,17 @@ function getSourceTextureName(
 ): string | undefined {
   const first = Array.isArray(material) ? material[0] : material;
   if (!(first instanceof THREE.MeshStandardMaterial)) return undefined;
-  // GLTFLoader пишет сюда URI картинки для внешних glTF-текстур; у GLB
-  // со встроенными картинками имя пустое — тогда работает фолбэк на материал.
   return first.map?.name || undefined;
 }
 
 function loadModel() {
   const loader = new GLTFLoader();
 
-  // Преобразовать относительный путь в абсолютный для работы внутри iframe
   let absolutePath: string;
 
   if (props.modelPath.startsWith("http")) {
-    // Уже абсолютный URL
     absolutePath = props.modelPath;
   } else {
-    // Относительный путь - резолвим относительно самого курса (document.baseURI),
-    // чтобы пути работали и в iframe LMS, и при открытии страницы напрямую.
     const baseUrl = document.baseURI;
     absolutePath = new URL(props.modelPath, baseUrl).href;
   }
@@ -522,7 +552,6 @@ function loadModel() {
     (gltf) => {
       model = gltf.scene;
 
-      // Извлечь все детали модели
       model.traverse((child) => {
         if (child instanceof THREE.Mesh) {
           child.castShadow = true;
@@ -541,17 +570,14 @@ function loadModel() {
             materialName: child.material?.name || "default",
             textureSource: getSourceTextureName(child.material),
             mesh: child,
-            // Извлечь описание из userData если есть
             description: child.userData?.description,
             metadata: child.userData,
           };
           parts.push(part);
 
-          // Добавить свойство для хранения оригинального материала
           (child as any).baseMaterial = child.material.clone();
           (child as any).originalMaterial = child.material.clone();
 
-          // Инициализировать видимость
           part.visible = true;
         }
       });
@@ -561,15 +587,12 @@ function loadModel() {
         applyTexturePack(props.selectedTexturePack);
       }
 
-      // Центрировать модель
       const box = new THREE.Box3().setFromObject(model);
       const center = box.getCenter(new THREE.Vector3());
       model.position.x -= center.x;
       model.position.z -= center.z;
       model.position.y -= box.min.y;
 
-      // В glTF бывают «анимации» из одной статичной позы (например,
-      // у 81-775 и TEM23). Воспроизводить там нечего.
       const playableClips = gltf.animations.filter(isPlayableClip);
       if (playableClips.length > 0) {
         currentDuration = playableClips[0]!.duration;
@@ -591,6 +614,9 @@ function loadModel() {
 
       emit("partsLoaded", parts, buildPartTree(model));
       console.log("Модель загружена успешно, деталей:", parts.length);
+
+      // После загрузки модели применяем состояние освещения
+      applyLightingUI(showLightingUI.value);
     },
     undefined,
     (error) => {
@@ -604,9 +630,6 @@ function loadModel() {
 function animate() {
   animationId = requestAnimationFrame(animate);
 
-  // Часы читаются каждый кадр, в том числе на паузе: иначе первый getDelta()
-  // после снятия паузы проглотит всю паузу. Скачки из фоновой вкладки
-  // ограничиваем, чтобы модель не прыгала вперёд.
   const delta = Math.min(clock.getDelta(), 0.1);
   if (mixer && currentAction && props.isAnimationPlaying) {
     mixer.update(delta);
@@ -653,12 +676,10 @@ function onCanvasClick(event: MouseEvent) {
 }
 
 function highlightPart(part: ModelPart | null) {
-  // Сбросить предыдущее выделение
   parts.forEach((p) => {
     if (p.mesh) {
       const originalMat = (p.mesh as any).originalMaterial;
       p.mesh.material = originalMat.clone();
-      // Сохранить все важные свойства материала
       p.mesh.material.transparent = originalMat.transparent;
       p.mesh.material.opacity = originalMat.opacity;
       p.mesh.material.side = originalMat.side;
@@ -666,13 +687,11 @@ function highlightPart(part: ModelPart | null) {
     }
   });
 
-  // Выделить новую деталь
   if (part && part.mesh) {
     const originalMat = (part.mesh as any).originalMaterial;
     const highlightMaterial = originalMat.clone();
     highlightMaterial.emissive = new THREE.Color(0x4a90e2);
     highlightMaterial.emissiveIntensity = 0.3;
-    // Сохранить прозрачность
     highlightMaterial.transparent = originalMat.transparent;
     highlightMaterial.opacity = originalMat.opacity;
     highlightMaterial.side = originalMat.side;
@@ -690,13 +709,11 @@ function updateOrbitTarget(part: ModelPart | null) {
     return;
   }
 
-  // Обновляем матрицы мира на случай анимаций/перемещений
   part.mesh.updateWorldMatrix(true, false);
 
   const box = new THREE.Box3().setFromObject(part.mesh);
   const center = box.getCenter(new THREE.Vector3());
 
-  // OrbitControls вращает камеру вокруг controls.target
   controls.target.copy(center);
   controls.update();
 }
@@ -713,9 +730,6 @@ function applyTexturePack(pack: TexturePack) {
     suffixes: string[],
     useSourceTexture = false,
   ) => {
-    // baseColor в пакетах ed4m назван по исходной картинке, а дополнительные
-    // PBR-мапы — по имени материала. Ограничиваем подбор по картинке только
-    // цветом, иначе каждый материал генерировал бы лишние 404-запросы.
     const keys = useSourceTexture
       ? getTextureLookupNames(part.materialName, part.textureSource, aliases)
       : getTextureLookupNames(part.materialName, undefined, aliases);
@@ -793,8 +807,6 @@ function applyTexturePack(pack: TexturePack) {
         material.needsUpdate = true;
       },
       () => {
-        // Только для деталей с исходной текстурой: у остальных отсутствие
-        // файла в пакете ожидаемо, и предупреждение было бы шумом.
         if (!part.textureSource) return;
         console.warn(
           `[текстур-пак] ${pack.name}: нет baseColor для "${part.name}" ` +
@@ -875,12 +887,10 @@ function applyTexturePack(pack: TexturePack) {
           const originalMat = (part.mesh as any).originalMaterial;
           const material = originalMat.clone();
 
-            // Правильно настраиваем текстуру
           texture.colorSpace = THREE.SRGBColorSpace;
-            texture.flipY = false; // Для GLTF текстур
+            texture.flipY = false;
 
           material.map = texture;
-            // Сохранить все важные свойства
             material.transparent = originalMat.transparent;
             material.opacity = originalMat.opacity;
             material.side = originalMat.side;
@@ -903,7 +913,6 @@ function applyTexturePack(pack: TexturePack) {
   });
 }
 
-/** Узел виден, только если виден он сам и все его предки. */
 function isEffectivelyVisible(object: THREE.Object3D | null): boolean {
   for (let o = object; o; o = o.parent) {
     if (!o.visible) return false;
@@ -911,7 +920,6 @@ function isEffectivelyVisible(object: THREE.Object3D | null): boolean {
   return true;
 }
 
-/** Иерархия модели один в один с файлом: группы, кости и меши. */
 function buildPartTree(root: THREE.Object3D): PartNode[] {
   return root.children.map((child) => ({
     id: child.uuid,
@@ -922,7 +930,6 @@ function buildPartTree(root: THREE.Object3D): PartNode[] {
 }
 
 function updatePartsVisibility(hiddenNodeIds: Set<string>) {
-  // Скрытие узла прячет всё его поддерево (так работает Object3D.visible).
   model?.traverse((object) => {
     object.visible = !hiddenNodeIds.has(object.uuid);
   });
@@ -939,11 +946,10 @@ function updatePartsVisibility(hiddenNodeIds: Set<string>) {
   position: relative;
 }
 
-/* Стили тултипа */
 .model-tooltip {
   position: absolute;
   z-index: 1000;
-  pointer-events: none; /* Чтобы тултип не мешал рейкасту */
+  pointer-events: none;
   background: rgba(28, 28, 28, 0.9);
   color: white;
   padding: 8px 12px;

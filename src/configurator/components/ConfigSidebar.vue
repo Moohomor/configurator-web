@@ -1,13 +1,7 @@
 <template>
   <div id="configurator-sidebar" class="configurator-sidebar">
     <div class="sidebar-header">
-      <h2>{{ props.title ?? 'Конфигуратор' }}</h2>
-      <!--
-        Кнопка возврата скрывается пустым backLabel. В SCO её быть не
-        должно: переход к каталогу означает смену документа внутри
-        SCO-фрейма, то есть второй Initialize в одной сессии LMS — после
-        этого LMS считает попытку закрытой.
-      -->
+      <h2>{{ props.title ?? 'Настройки' }}</h2>
       <BaseButton
         v-if="props.backLabel"
         variant="secondary"
@@ -18,7 +12,7 @@
     </div>
 
     <div class="sidebar-section" v-if="texturePacks && texturePacks.length > 0">
-      <h3>Текстур-паки</h3>
+      <h3>Текстуры</h3>
       <div class="texture-packs-list">
         <div
           v-for="pack in texturePacks"
@@ -45,7 +39,7 @@
           variant="primary"
           small
           @click="$emit('showAll')"
-          title="Показать все детали"
+          title="Показать все"
         >
           Показать все
         </BaseButton>
@@ -54,13 +48,12 @@
           variant="danger"
           small
           @click="$emit('hideAll')"
-          title="Скрыть все детали"
+          title="Скрыть все"
         >
           Скрыть все
         </BaseButton>
       </div>
 
-      <!-- Описание выбранной детали -->
       <div v-if="selectedPart" class="part-description">
         <h4>{{ selectedPart.name }}</h4>
         <p v-if="selectedPart.description" class="description-text">
@@ -81,7 +74,21 @@
         @toggle-node-visibility="$emit('toggleNodeVisibility', $event)"
       />
     </div>
-    <div class="sidebar-section" v-if="lightPosition">
+
+    <!-- Тумблер показа/скрытия блока освещения -->
+    <div class="sidebar-section lighting-toggle-section">
+      <label class="lighting-ui-toggle">
+        <input
+          type="checkbox"
+          :checked="showLightingUI"
+          @change="onToggleLightingUI(($event.target as HTMLInputElement).checked)"
+        />
+        <span>Показать управление освещением</span>
+      </label>
+    </div>
+
+    <!-- Блок управления освещением -->
+    <div class="sidebar-section" v-if="showLightingUI">
       <div class="section-header">
         <h3>Освещение</h3>
         <label class="light-helper-toggle">
@@ -90,20 +97,18 @@
             :checked="showLightHelper"
             @change="$emit('lightHelperToggle', ($event.target as HTMLInputElement).checked)"
           />
-          Показать на сцене
+          Хелпер
         </label>
       </div>
 
-      <!-- Пресеты -->
       <div class="light-presets">
-        <button class="light-preset-btn" @click="setPreset('top')" title="Свет сверху">↑ Сверху</button>
-        <button class="light-preset-btn" @click="setPreset('front')" title="Свет спереди">↗ Спереди</button>
-        <button class="light-preset-btn" @click="setPreset('left')" title="Свет слева">← Слева</button>
-        <button class="light-preset-btn" @click="setPreset('right')" title="Свет справа">→ Справа</button>
+        <button class="light-preset-btn" @click="setPreset('top')" title="Сверху">☀️ Сверху</button>
+        <button class="light-preset-btn" @click="setPreset('front')" title="Спереди">☀️ Спереди</button>
+        <button class="light-preset-btn" @click="setPreset('left')" title="Слева">☀️ Слева</button>
+        <button class="light-preset-btn" @click="setPreset('right')" title="Справа">☀️ Справа</button>
       </div>
 
-      <!-- 2D пад для направления (XZ плоскость) -->
-      <div class="light-pad-title">Направление (вид сверху)</div>
+      <div class="light-pad-title">Позиция света (XZ плоскость)</div>
       <div
         ref="padRef"
         class="light-pad"
@@ -115,15 +120,14 @@
         <div class="light-pad-dot" :style="dotStyle"></div>
       </div>
       <div class="light-pad-axis-labels">
-        <span>← X</span>
-        <span>Z ↕</span>
-        <span>X →</span>
+        <span>☀️ X</span>
+        <span>Z ☀️</span>
+        <span>X ☀️</span>
       </div>
 
-      <!-- Слайдер высоты -->
       <div class="light-height-row">
         <span class="light-height-name">Высота</span>
-        <span class="light-height-value">{{ lightPosition.y.toFixed(1) }}</span>
+        <span class="light-height-value">{{ lightPosition?.y.toFixed(1) ?? '—' }}</span>
       </div>
       <input
         class="light-height-slider"
@@ -131,13 +135,14 @@
         min="0"
         max="25"
         step="0.5"
-        :value="lightPosition.y"
-        @input="$emit('lightPositionChange', { ...lightPosition, y: +($event.target as HTMLInputElement).value })"
+        :value="lightPosition?.y ?? 10"
+        @input="$emit('lightPositionChange', { ...(lightPosition ?? { x: 5, y: 10, z: 7 }), y: +($event.target as HTMLInputElement).value })"
       />
     </div>
+
     <div class="sidebar-footer">
       <BaseButton variant="danger" @click="$emit('reset')">
-        Сбросить всё
+        Сбросить настройки
       </BaseButton>
     </div>
   </div>
@@ -151,7 +156,6 @@ import PartsTree from "./PartsTree.vue";
 
 interface Props {
   parts: ModelPart[];
-  /** Иерархия модели для дерева деталей. */
   partTree: PartNode[];
   hiddenNodeIds: Set<string>;
   texturePacks?: TexturePack[];
@@ -159,12 +163,8 @@ interface Props {
   selectedTexturePack: TexturePack | null;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
-  /** Заголовок панели (в уроках — название модели). */
+  showLightingUI?: boolean;
   title?: string;
-  /**
-   * Подпись кнопки возврата. Пустая строка — кнопки нет; по умолчанию
-   * тоже нет: возврат к каталогу внутри SCO ломает сессию LMS.
-   */
   backLabel?: string;
 }
 
@@ -184,9 +184,18 @@ const emit = defineEmits<{
   reset: [];
   lightPositionChange: [pos: { x: number; y: number; z: number }];
   lightHelperToggle: [visible: boolean];
+  toggleLightingUI: [visible: boolean];
 }>();
 
-// ── Управление источником света ─────────────────────────────────
+// Локальное состояние тумблера (синхронизируется с localStorage)
+const LIGHTING_UI_KEY = 'configurator:showLightingUI';
+const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
+
+function onToggleLightingUI(value: boolean) {
+  showLightingUI.value = value;
+  localStorage.setItem(LIGHTING_UI_KEY, String(value));
+  emit('toggleLightingUI', value);
+}
 
 const PAD_RANGE = 15;
 const padRef = ref<HTMLDivElement | null>(null);
@@ -197,7 +206,6 @@ const dotStyle = computed(() => {
   if (!pos) return { left: "50%", top: "50%" };
   const x = Math.max(-PAD_RANGE, Math.min(PAD_RANGE, pos.x));
   const z = Math.max(-PAD_RANGE, Math.min(PAD_RANGE, pos.z));
-  // На паде: X → горизонталь, Z → вертикаль (верх пада = положительный Z)
   const left = (x / PAD_RANGE) * 50 + 50;
   const top = (-z / PAD_RANGE) * 50 + 50;
   return { left: `${left}%`, top: `${top}%` };
@@ -222,7 +230,7 @@ function posFromEvent(event: MouseEvent | TouchEvent): { x: number; z: number } 
 function onPadStart(event: MouseEvent | TouchEvent) {
   isDragging.value = true;
   const { x, z } = posFromEvent(event);
-  emit("lightPositionChange", { ...props.lightPosition!, x, z });
+  emit("lightPositionChange", { ...(props.lightPosition ?? { x: 5, y: 10, z: 7 }), x, z });
   window.addEventListener("mousemove", onPadMove);
   window.addEventListener("mouseup", onPadEnd);
   window.addEventListener("touchmove", onPadMove as EventListener, { passive: false });
@@ -233,7 +241,7 @@ function onPadMove(event: MouseEvent | TouchEvent) {
   if (!isDragging.value) return;
   if ("touches" in event) event.preventDefault();
   const { x, z } = posFromEvent(event);
-  emit("lightPositionChange", { ...props.lightPosition!, x, z });
+  emit("lightPositionChange", { ...(props.lightPosition ?? { x: 5, y: 10, z: 7 }), x, z });
 }
 
 function onPadEnd() {
@@ -247,10 +255,10 @@ function onPadEnd() {
 onBeforeUnmount(onPadEnd);
 
 const PRESETS: Record<string, { x: number; y: number; z: number }> = {
-  top:   { x: 0,   y: 20, z: 0  },
-  front: { x: 0,   y: 8,  z: 15 },
-  left:  { x: -15, y: 8,  z: 0  },
-  right: { x: 15,  y: 8,  z: 0  },
+  top:   { x: 0,   y: 20, z: 0   },
+  front: { x: 0,   y: 8,  z: 15  },
+  left:  { x: -15, y: 8,  z: 0   },
+  right: { x: 15,  y: 8,  z: 0   },
 };
 
 function setPreset(key: string) {
@@ -493,7 +501,27 @@ function setPreset(key: string) {
   color: #333;
 }
 
-/* ── Освещение ────────────────────────────────────────────────── */
+.lighting-toggle-section {
+  padding: 12px 20px;
+  border-bottom: 1px solid #e0e0e0;
+}
+
+.lighting-ui-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #555;
+  cursor: pointer;
+  user-select: none;
+}
+
+.lighting-ui-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: #4a90e2;
+}
 
 .light-helper-toggle {
   display: flex;
@@ -513,7 +541,6 @@ function setPreset(key: string) {
   accent-color: #4a90e2;
   flex-shrink: 0;
 }
-
 
 .light-presets {
   display: grid;
@@ -628,7 +655,6 @@ function setPreset(key: string) {
   cursor: pointer;
 }
 
-/* Мобильные стили */
 @media (max-width: 768px) {
   .configurator-sidebar {
     width: 320px;
@@ -648,6 +674,5 @@ function setPreset(key: string) {
   .pack-name {
     font-size: 15px;
   }
-
 }
 </style>

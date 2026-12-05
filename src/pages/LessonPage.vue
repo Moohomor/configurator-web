@@ -1,18 +1,5 @@
-<!-- Страница урока: 3D-конфигуратор одной модели. Задания курса считает
-     трекер (src/scorm), сюда он попадает через события конфигуратора. -->
 <template>
   <div class="lesson">
-    <!--
-      Внутри LMS кнопки «к каталогу» нет намеренно. В режиме
-      --lessons=files каталог лежит в другом HTML-документе, и переход
-      к нему из SCO — это перезагрузка документа внутри фрейма, то есть
-      второй Initialize в одной сессии LMS. После этого LMS считает
-      попытку закрытой и уроки перестают открываться.
-
-      Вне LMS (backToCatalog) кнопка есть: SCO-сессии там нет, поэтому
-      из «?lesson=» переход идёт через pushState, а из lesson-<id>.html —
-      обычной загрузкой index.html.
-    -->
     <header v-if="!viewer" class="lesson-bar">
       <a
         v-if="backToCatalog"
@@ -20,13 +7,12 @@
         :href="catalogHref()"
         @click="onBack"
       >
-        ← Каталог моделей
+        ← К каталогу
       </a>
       <h1 class="lesson-title">{{ model.name }}</h1>
     </header>
 
     <div class="configurator">
-      <!-- Шторка сайдбара -->
       <div
         class="sidebar-drawer"
         :class="{ 'sidebar-drawer--open': panels.sidebarOpen.value }"
@@ -40,6 +26,7 @@
           :selected-texture-pack="selectedTexturePack"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           :title="model.name"
           @select-part="selectPart"
           @select-texture-pack="selectTexturePack"
@@ -49,16 +36,16 @@
           @reset="resetConfiguration"
           @light-position-change="updateLightPosition"
           @light-helper-toggle="showLightHelper = $event"
+          @toggle-lighting-ui="onToggleLightingUI"
         />
 
-        <!-- Кнопка-закладка-->
         <button
           class="sidebar-tab"
           @click="toggleSidebar"
           :aria-label="
             panels.sidebarOpen.value
-              ? 'Закрыть панель конфигуратора'
-              : 'Открыть панель конфигуратора'
+              ? 'Закрыть панель настроек'
+              : 'Открыть панель настроек'
           "
           :aria-expanded="panels.sidebarOpen.value"
           aria-controls="configurator-sidebar"
@@ -92,7 +79,6 @@
         </button>
       </div>
 
-      <!-- Тёмный оверлей (только для левого сайдбара — info panel самодостаточен) -->
       <div
         v-if="panels.sidebarOpen.value"
         class="mobile-overlay"
@@ -136,6 +122,7 @@
           :animation-loop="animation.loop"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           @parts-loaded="onPartsLoaded"
           @part-click="selectPart"
           @animations-loaded="onAnimationsLoaded"
@@ -143,7 +130,6 @@
           @animation-finished="onAnimationFinished"
         />
 
-        <!-- Контролы анимации -->
         <div
           class="animation-controls-wrapper"
           :class="{
@@ -168,7 +154,6 @@
         </div>
       </div>
 
-      <!-- Панель информации о модели -->
       <div
         class="info-panel-drawer"
         :class="{ 'info-panel-drawer--open': panels.infoPanelOpen.value }"
@@ -178,8 +163,8 @@
           @click="toggleInfoPanel"
           :aria-label="
             panels.infoPanelOpen.value
-              ? 'Закрыть информацию о модели'
-              : 'Открыть информацию о модели'
+              ? 'Закрыть панель информации о модели'
+              : 'Открыть панель информации о модели'
           "
           :aria-expanded="panels.infoPanelOpen.value"
           aria-controls="model-info-panel"
@@ -231,10 +216,6 @@ import type { Model } from "@/configurator/types/models";
 import { catalogHref, goToCatalog } from "@/scorm/lesson";
 import type { LessonTracker } from "@/scorm/tracker";
 
-/**
- * 3D-сцена (three.js, ~600 КБ) грузится только на странице урока: в
- * каталоге моделей она не нужна — там нет WebGL.
- */
 const ModelViewer = defineAsyncComponent(
   () => import("@/configurator/components/ModelViewer.vue"),
 );
@@ -242,15 +223,10 @@ const ModelViewer = defineAsyncComponent(
 const props = defineProps<{
   model: Model;
   tracker: LessonTracker;
-  /** Лёгкий вьюер (embed-<id>.html): шапка урока скрыта — вставка в
-   *  чужой курс работает как картинка, без лишнего chrome. */
   viewer?: boolean;
-  /** Кнопка «К каталогу» в шапке: только вне LMS, где смена документа
-   *  безопасна. Внутри SCO она дала бы второй Initialize. */
   backToCatalog?: boolean;
 }>();
 
-/** Возврат в галерею: вне LMS документ можно менять, внутри SCORM — нельзя. */
 function onBack(event: MouseEvent): void {
   if (
     event.button !== 0 ||
@@ -259,14 +235,12 @@ function onBack(event: MouseEvent): void {
     event.shiftKey ||
     event.altKey
   ) {
-    return; // «открыть в новой вкладке» — отдаём браузеру
+    return;
   }
   event.preventDefault();
   goToCatalog({ allowDocumentChange: props.backToCatalog === true });
 }
 
-/** Мост «события 3D-конфигуратора → задания курса». Здесь нет ни CSS-классов,
- *  ни обращений к DOM: UI сообщает смысл действия, трекер решает, что с ним делать. */
 const onConfiguratorEvent: ConfiguratorEventHandler = (signal) => {
   switch (signal.event) {
     case "model-loaded":
@@ -274,7 +248,6 @@ const onConfiguratorEvent: ConfiguratorEventHandler = (signal) => {
       props.tracker.mark("model-loaded", props.model.id);
       break;
     case "part-selected":
-      // Пустой клик по сцене снимает выделение — это не задание.
       if (signal.payload.part) {
         props.tracker.mark("part-selected", props.model.id);
       }
@@ -297,6 +270,7 @@ const {
   view,
   light,
   showLightHelper,
+  showLightingUI,
   panels,
   onPartsLoaded,
   onAnimationsLoaded,
@@ -320,7 +294,12 @@ const {
   toggleFocusMode,
 } = useConfigurator({ model: props.model, onEvent: onConfiguratorEvent });
 
-// Заголовок вкладки/фрейма в LMS: имя урока, а не «Конфигуратор».
+// Обработчик тумблера освещения — отправляем событие в ModelViewer
+function onToggleLightingUI(value: boolean) {
+  showLightingUI.value = value;
+  window.dispatchEvent(new CustomEvent('configurator:lighting-ui', { detail: value }));
+}
+
 onMounted(() => {
   document.title = `${props.model.name} — 3D-конфигуратор`;
 });
@@ -342,7 +321,6 @@ watch(
   width: 100%;
 }
 
-/* ---- верхняя полоса урока ---- */
 .lesson-bar {
   display: flex;
   align-items: center;
@@ -384,7 +362,6 @@ watch(
   position: relative;
 }
 
-/* Обёртка сайдбара */
 .sidebar-drawer {
   display: flex;
   flex-direction: row;
@@ -413,7 +390,6 @@ watch(
 
 .focus-controls-wrapper {
   position: absolute;
-  /* Явно якорим к правому нижнему углу viewer-wrapper */
   inset: auto 20px 20px auto;
   top: auto !important;
   left: auto !important;
@@ -452,7 +428,6 @@ watch(
   gap: 8px;
 }
 
-/* В стиле чекбокса "Повтор" из AnimationControls */
 .focus-control-label {
   display: flex;
   align-items: center;
@@ -479,19 +454,11 @@ watch(
   max-width: 600px;
 }
 
-/* Развёрнутая плашка — широкая, свёрнутая (пилюля) — по размеру содержимого */
 .animation-controls-wrapper--open {
   width: 400px;
-  /* Выше панели «Фокус», чтобы список скоростей не оказывался под ней */
   z-index: 13;
 }
 
-/* Узкий десктоп: по центру плашка наезжает на панель «Фокус» в правом
-   нижнем углу (400 px плашки + 230 px панели не помещаются). Уводим её
-   влево и разрешаем сужаться, чтобы «Фокус на детали» оставался доступен.
-   Порог 1180 px — это 320 px сайдбара + 860 px вьюера, где ровно
-   сходятся края. Правило стоит до мобильного блока: тот перекрывает его
-   своими left/max-width. */
 @media (max-width: 1180px) {
   .animation-controls-wrapper {
     left: 20px;
@@ -500,7 +467,6 @@ watch(
   }
 }
 
-/* Пустые области шторок не перехватывают клики: интерактивны только кнопки и содержимое */
 .sidebar-drawer,
 .info-panel-drawer {
   pointer-events: none;
@@ -511,7 +477,6 @@ watch(
   pointer-events: auto;
 }
 
-/* ========== Панель информации о модели ========== */
 .info-panel-drawer {
   position: absolute;
   top: 0;
@@ -562,9 +527,6 @@ watch(
   flex-shrink: 0;
 }
 
-/* ========================================================
-   Мобильные стили (≤ 768px)
-   ======================================================== */
 @media (max-width: 768px) {
   .lesson-bar {
     padding: 6px 10px;
@@ -574,7 +536,6 @@ watch(
     font-size: 15px;
   }
 
-  /* Сайдбар */
   .sidebar-drawer {
     position: absolute;
     top: 0;
@@ -590,7 +551,6 @@ watch(
     transform: translateX(0);
   }
 
-  /* Кнопка-закладка */
   .sidebar-tab {
     display: flex;
     flex-direction: column;
@@ -615,7 +575,6 @@ watch(
     outline-offset: 2px;
   }
 
-  /* Тёмный оверлей */
   .mobile-overlay {
     display: block;
     position: absolute;
@@ -631,7 +590,6 @@ watch(
     flex: 1;
   }
 
-  /* Контролы анимации: свёрнутая пилюля слева, развёрнутая — шторка снизу */
   .animation-controls-wrapper {
     bottom: 16px;
     left: 16px;
@@ -651,12 +609,10 @@ watch(
     box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.18);
   }
 
-  /* Пока плашка анимации развёрнута, «Фокус» поднимается над ней */
   .focus-controls-wrapper--lifted {
     bottom: 164px !important;
   }
 
-  /* Компактная панель «Фокус», чтобы не закрывать капсулу анимации */
   .focus-controls-wrapper {
     right: 12px !important;
   }
@@ -685,7 +641,6 @@ watch(
   }
 }
 
-/* На очень узких экранах кнопки переносятся внутрь открытой панели */
 @media (max-width: 364px) {
   .sidebar-drawer--open .sidebar-tab {
     position: absolute;

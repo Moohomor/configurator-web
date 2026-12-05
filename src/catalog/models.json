@@ -688,28 +688,6 @@
     "year": 1932
   },
   {
-    "id": "parovoz-sa3-v2",
-    "name": "Паровоз СА-3 (Модель 2)",
-    "path": "models/sa-3/scene.glb",
-    "preview": "models/sa-3/preview.jpg",
-    "category": "parts",
-    "subcategory": "Паровозы",
-    "texturePacks": [],
-    "description": "Вторая модель паровоза СА-3. (Замените path на реальный путь к новой 3D-модели)",
-    "year": 1932
-  },
-  {
-    "id": "parovoz-sa3-v3",
-    "name": "Паровоз СА-3 (Модель 3)",
-    "path": "models/sa-3/scene.glb",
-    "preview": "models/sa-3/preview.jpg",
-    "category": "parts",
-    "subcategory": "Паровозы",
-    "texturePacks": [],
-    "description": "Третья модель паровоза СА-3. (Замените path на реальный путь к новой 3D-модели)",
-    "year": 1932
-  },
-  {
     "id": "truck",
     "name": "Тележка",
     "path": "models/truck/tekejka.glb",
