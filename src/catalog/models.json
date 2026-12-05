@@ -677,13 +677,36 @@
     "year": 1950
   },
   {
-    "id": "sa-3",
-    "name": "Автосцепка СА-3",
+    "id": "parovoz-sa3-v1",
+    "name": "Паровоз СА-3 (Модель 1)",
     "path": "models/sa-3/scene.glb",
     "preview": "models/sa-3/preview.jpg",
     "category": "parts",
+    "subcategory": "Паровозы",
     "texturePacks": [],
-    "description": "Автоматическое ударно-тяговое сцепное устройство нежёсткого типа, разработанное в 1932 году и принятое как стандарт на пространстве колеи 1520 мм. Состоит из корпуса, замка, замкодержателя, предохранителя замка, подъёмника и валика подъёмника. Полностью автоматизирует сцепку подвижного состава без участия людей.",
+    "description": "Первая модель паровоза СА-3. (Замените path на реальный путь к новой 3D-модели)",
+    "year": 1932
+  },
+  {
+    "id": "parovoz-sa3-v2",
+    "name": "Паровоз СА-3 (Модель 2)",
+    "path": "models/sa-3/scene.glb",
+    "preview": "models/sa-3/preview.jpg",
+    "category": "parts",
+    "subcategory": "Паровозы",
+    "texturePacks": [],
+    "description": "Вторая модель паровоза СА-3. (Замените path на реальный путь к новой 3D-модели)",
+    "year": 1932
+  },
+  {
+    "id": "parovoz-sa3-v3",
+    "name": "Паровоз СА-3 (Модель 3)",
+    "path": "models/sa-3/scene.glb",
+    "preview": "models/sa-3/preview.jpg",
+    "category": "parts",
+    "subcategory": "Паровозы",
+    "texturePacks": [],
+    "description": "Третья модель паровоза СА-3. (Замените path на реальный путь к новой 3D-модели)",
     "year": 1932
   },
   {
