@@ -37,7 +37,6 @@ interface Props {
   animationLoop?: boolean;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
-  showLightingUI?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -69,14 +68,15 @@ const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
 
 let mixer: THREE.AnimationMixer | null = null;
-let currentAction: THREE.AnimationAction | null = null;
+let currentAction: THREE.AnimationAction | null = null; // для совместимости — первый клип
+let actions: THREE.AnimationAction[] = [];              // ВСЕ клипы
 let currentDuration = 0;
 let clock: THREE.Clock;
 
 const parts: ModelPart[] = [];
 const defaultOrbitTarget = new THREE.Vector3(0, 0, 0);
 
-// Локальное состояние освещения (синхронизируется с localStorage и событиями)
+// Локальное состояние освещения
 const LIGHTING_UI_KEY = 'configurator:showLightingUI';
 const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
 
@@ -88,8 +88,6 @@ onMounted(() => {
   window.addEventListener("resize", onWindowResize);
   containerRef.value?.addEventListener("click", onCanvasClick);
   containerRef.value?.addEventListener("mousemove", onMouseMove);
-
-  // Слушаем события от ConfigSidebar
   window.addEventListener('configurator:lighting-ui', onLightingUIEvent);
 });
 
@@ -104,6 +102,9 @@ onBeforeUnmount(() => {
     mixer.stopAllAction();
     mixer.removeEventListener("finished", onAnimationFinished);
   }
+  actions = [];
+  currentAction = null;
+
   renderer.dispose();
   controls.dispose();
 });
@@ -116,12 +117,15 @@ function onLightingUIEvent(e: Event) {
 
 function applyLightingUI(enabled: boolean) {
   if (!renderer) return;
+  
+  // При выключении — Solid-вид как в Blender (только ambient, без теней)
   renderer.shadowMap.enabled = enabled;
   renderer.shadowMap.needsUpdate = true;
   
   if (directionalLight) {
-    directionalLight.castShadow = enabled;
+    // intensity = 0 полностью отключает влияние света
     directionalLight.intensity = enabled ? 0.8 : 0;
+    directionalLight.castShadow = enabled;
   }
   
   if (shadowPlane) {
@@ -211,24 +215,28 @@ watch(
 watch(
   () => props.isAnimationPlaying,
   (isPlaying) => {
-    if (!currentAction || !mixer) return;
-    if (isPlaying && currentAction.time >= currentDuration - 1e-5) {
-      currentAction.reset().play();
-      mixer.update(0);
-      emit("animationTimeUpdate", 0);
+    if (!mixer || actions.length === 0) return;
+    for (const action of actions) {
+      if (isPlaying && action.time >= action.getClip().duration - 1e-5) {
+        action.reset().play();
+      }
+      action.paused = !isPlaying;
     }
-    currentAction.paused = !isPlaying;
+    mixer.update(0);
+    if (isPlaying) emit("animationTimeUpdate", 0);
   },
 );
 
 watch(
   () => props.animationTime,
   (time) => {
-    if (!mixer || !currentAction || time === undefined) return;
-    const position = clampAnimationTime(time, currentDuration);
-    currentAction.time = position;
+    if (!mixer || actions.length === 0 || time === undefined) return;
+    for (const action of actions) {
+      const dur = action.getClip().duration;
+      action.time = clampAnimationTime(time, dur);
+    }
     mixer.update(0);
-    emit("animationTimeUpdate", position);
+    emit("animationTimeUpdate", clampAnimationTime(time, currentDuration));
   },
   { flush: "sync" },
 );
@@ -236,16 +244,15 @@ watch(
 watch(
   () => props.animationSpeed,
   (speed) => {
-    if (currentAction && speed !== undefined && Number.isFinite(speed) && speed > 0) {
-      currentAction.timeScale = speed;
-    }
+    if (speed === undefined || !Number.isFinite(speed) || speed <= 0) return;
+    for (const action of actions) action.timeScale = speed;
   },
 );
 
 watch(
   () => props.animationLoop,
   (loop) => {
-    if (currentAction) configureLoop(currentAction, loop !== false);
+    for (const action of actions) configureLoop(action, loop !== false);
   },
 );
 
@@ -282,19 +289,8 @@ watch(
 watch(
   () => props.showLightHelper,
   (visible) => {
-    if (lightHelperGroup) {
+    if (lightHelperGroup && showLightingUI.value) {
       lightHelperGroup.visible = visible ?? true;
-    }
-  },
-);
-
-// Реагируем на изменение showLightingUI из props (на случай если придёт извне)
-watch(
-  () => props.showLightingUI,
-  (enabled) => {
-    if (enabled !== undefined && enabled !== showLightingUI.value) {
-      showLightingUI.value = enabled;
-      applyLightingUI(enabled);
     }
   },
 );
@@ -369,8 +365,20 @@ function initScene() {
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
 
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+  // Ровный базовый свет — ярче, чтобы модель читалась без направленного света
+  const ambientLight = new THREE.AmbientLight(0xffffff, 1.1);
   scene.add(ambientLight);
+
+  // Полусферический свет даёт объём (небо сверху / земля снизу) без теней
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x666666, 0.9);
+  hemiLight.position.set(0, 20, 0);
+  scene.add(hemiLight);
+
+  // Лёгкий «заполняющий» свет спереди-сверху — убирает полностью чёрные граней
+  const fillLight = new THREE.DirectionalLight(0xffffff, 0.35);
+  fillLight.position.set(3, 6, 8);
+  fillLight.castShadow = false; // без теней — это не «солнце», а подсветка
+  scene.add(fillLight);
 
   directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
   directionalLight.position.set(5, 10, 7);
@@ -593,22 +601,42 @@ function loadModel() {
       model.position.z -= center.z;
       model.position.y -= box.min.y;
 
+      // Диагностика: какие анимации есть в файле
+      console.log("Всего анимаций в файле:", gltf.animations.length);
+      gltf.animations.forEach((clip, idx) => {
+        console.log(`  Анимация ${idx}: "${clip.name}", длительность: ${clip.duration.toFixed(3)}с, треков: ${clip.tracks.length}`);
+        clip.tracks.forEach((track, tIdx) => {
+          console.log(`    Трек ${tIdx}: ${track.name}, ключей: ${track.times.length}`);
+        });
+      });
+
       const playableClips = gltf.animations.filter(isPlayableClip);
+      console.log("Проходят фильтр isPlayableClip:", playableClips.length);
+
       if (playableClips.length > 0) {
-        currentDuration = playableClips[0]!.duration;
         mixer = new THREE.AnimationMixer(model);
-        currentAction = mixer.clipAction(playableClips[0]!);
-        currentAction.timeScale = props.animationSpeed ?? 1;
-        configureLoop(currentAction, props.animationLoop !== false);
-        currentAction.play();
-        currentAction.paused = !props.isAnimationPlaying;
+
+        // Запускаем ВСЕ клипы одновременно — иначе двигается только одна деталь
+        actions = playableClips.map((clip) => {
+          const action = mixer!.clipAction(clip);
+          action.timeScale = props.animationSpeed ?? 1;
+          configureLoop(action, props.animationLoop !== false);
+          action.play();
+          action.paused = false; // автозапуск
+          return action;
+        });
+
+        // Первый клип держим в currentAction — UI-ползунок/время смотрят на него
+        currentAction = actions[0] ?? null;
+        currentDuration = Math.max(...playableClips.map((c) => c.duration));
+
         mixer.addEventListener("finished", onAnimationFinished);
         emit("animationsLoaded", true, currentDuration);
-        console.log("Воспроизводимых анимаций:", playableClips.length, "Длительность:", currentDuration);
+        console.log("✅ Запущено анимаций:", actions.length, "Общая длительность:", currentDuration);
       } else {
         emit("animationsLoaded", false, 0);
         if (gltf.animations.length > 0) {
-          console.info("Модель содержит только статичные ключевые кадры — воспроизведение недоступно");
+          console.warn("⚠️ Анимации есть в файле, но отфильтрованы как статичные. Проверь isPlayableClip");
         }
       }
 
@@ -631,9 +659,10 @@ function animate() {
   animationId = requestAnimationFrame(animate);
 
   const delta = Math.min(clock.getDelta(), 0.1);
-  if (mixer && currentAction && props.isAnimationPlaying) {
+  if (mixer && actions.length > 0 && props.isAnimationPlaying) {
     mixer.update(delta);
-    emit("animationTimeUpdate", currentAction.time);
+    const ref = currentAction ?? actions[0];
+    if (ref) emit("animationTimeUpdate", ref.time);
   }
 
   controls.update();

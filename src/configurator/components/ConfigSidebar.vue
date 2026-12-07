@@ -163,7 +163,6 @@ interface Props {
   selectedTexturePack: TexturePack | null;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
-  showLightingUI?: boolean;
   title?: string;
   backLabel?: string;
 }
@@ -184,17 +183,17 @@ const emit = defineEmits<{
   reset: [];
   lightPositionChange: [pos: { x: number; y: number; z: number }];
   lightHelperToggle: [visible: boolean];
-  toggleLightingUI: [visible: boolean];
 }>();
 
-// Локальное состояние тумблера (синхронизируется с localStorage)
+// Локальное состояние тумблера с сохранением в localStorage
 const LIGHTING_UI_KEY = 'configurator:showLightingUI';
 const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
 
 function onToggleLightingUI(value: boolean) {
   showLightingUI.value = value;
   localStorage.setItem(LIGHTING_UI_KEY, String(value));
-  emit('toggleLightingUI', value);
+  // Отправляем событие в ModelViewer для отключения освещения
+  window.dispatchEvent(new CustomEvent('configurator:lighting-ui', { detail: value }));
 }
 
 const PAD_RANGE = 15;
