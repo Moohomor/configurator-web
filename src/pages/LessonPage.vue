@@ -23,6 +23,17 @@
         ← Каталог моделей
       </a>
       <h1 class="lesson-title">{{ model.name }}</h1>
+      <label class="part-material">
+        Материал детали
+        <select
+          :disabled="!selectedPart"
+          :value="selectedPart && polishedPartIds.has(selectedPart.id) ? 'polished' : 'original'"
+          @change="changePartMaterial"
+        >
+          <option value="original">{{ selectedPart ? 'Исходный материал' : 'Выберите деталь' }}</option>
+          <option value="polished">Полированный металл</option>
+        </select>
+      </label>
     </header>
 
     <div class="configurator">
@@ -46,7 +57,7 @@
           @toggle-node-visibility="toggleNodeVisibility"
           @hide-all="() => setAllVisible(false)"
           @show-all="() => setAllVisible(true)"
-          @reset="resetConfiguration"
+          @reset="resetLessonConfiguration"
           @light-position-change="updateLightPosition"
           @light-helper-toggle="showLightHelper = $event"
         />
@@ -126,6 +137,7 @@
 
         <ModelViewer
           :model-path="model.path!"
+          :polished-part-ids="polishedPartIds"
           :selected-part="selectedPart"
           :selected-texture-pack="selectedTexturePack"
           :hidden-node-ids="hiddenNodeIds"
@@ -221,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, watch } from "vue";
+import { defineAsyncComponent, onMounted, shallowRef, watch } from "vue";
 import AnimationControls from "@/configurator/components/AnimationControls.vue";
 import ConfigSidebar from "@/configurator/components/ConfigSidebar.vue";
 import ModelInfoPanel from "@/configurator/components/ModelInfoPanel.vue";
@@ -320,6 +332,25 @@ const {
   toggleFocusMode,
 } = useConfigurator({ model: props.model, onEvent: onConfiguratorEvent });
 
+const polishedPartIds = shallowRef(new Set<string>());
+
+function changePartMaterial(event: Event) {
+  const part = selectedPart.value;
+  if (!part) return;
+  const ids = new Set(polishedPartIds.value);
+  if ((event.target as HTMLSelectElement).value === "polished") {
+    ids.add(part.id);
+  } else {
+    ids.delete(part.id);
+  }
+  polishedPartIds.value = ids;
+}
+
+function resetLessonConfiguration() {
+  polishedPartIds.value = new Set();
+  resetConfiguration();
+}
+
 // Заголовок вкладки/фрейма в LMS: имя урока, а не «Конфигуратор».
 onMounted(() => {
   document.title = `${props.model.name} — 3D-конфигуратор`;
@@ -346,7 +377,8 @@ watch(
 .lesson-bar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
+  flex-wrap: wrap;
   flex-shrink: 0;
   padding: 8px 16px;
   background: #fff;
@@ -375,6 +407,31 @@ watch(
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.part-material {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-left: auto;
+  font-size: 14px;
+  color: #00364a;
+}
+
+.part-material select {
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #aebac3;
+  border-radius: 6px;
+  font: inherit;
+  background: #fff;
+  color: inherit;
+}
+
+.part-material select:disabled {
+  color: #586974;
+}
+
 
 .configurator {
   display: flex;

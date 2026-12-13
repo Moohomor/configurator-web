@@ -20,6 +20,7 @@
 import { ref, onMounted, onBeforeUnmount, watch, reactive } from "vue";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { ModelPart, PartNode, TexturePack } from "../types/models";
 import { clampAnimationTime, isPlayableClip } from "../animation/playback";
@@ -28,6 +29,7 @@ import { getTextureLookupNames } from "../textures/keys";
 interface Props {
   modelPath: string;
   selectedPart: ModelPart | null;
+  polishedPartIds: ReadonlySet<string>;
   selectedTexturePack: TexturePack | null;
   /** id скрытых узлов иерархии (Object3D.uuid). */
   hiddenNodeIds: Set<string>;
@@ -74,6 +76,12 @@ let currentDuration = 0;
 let clock: THREE.Clock;
 
 const parts: ModelPart[] = [];
+type MeshMaterial = THREE.Material | THREE.Material[];
+const baseMaterials = new Map<string, MeshMaterial>();
+const originalMaterials = new Map<string, MeshMaterial>();
+const displayedMaterials = new Map<string, THREE.Material[]>();
+let metalEnvironment: THREE.WebGLRenderTarget | undefined;
+let disposed = false;
 // Так как модель принудительно центрируется в сцене (см. loadModel),
 // базовый pivot для вращения по умолчанию - мировой (0,0,0).
 const defaultOrbitTarget = new THREE.Vector3(0, 0, 0);
@@ -98,6 +106,9 @@ onBeforeUnmount(() => {
     mixer.stopAllAction();
     mixer.removeEventListener("finished", onAnimationFinished);
   }
+  disposed = true;
+  displayedMaterials.forEach((materials) => materials.forEach((material) => material.dispose()));
+  metalEnvironment?.dispose();
   renderer.dispose();
   controls.dispose();
 });
@@ -141,9 +152,19 @@ function onMouseMove(event: MouseEvent) {
 
 watch(
   () => props.selectedPart,
-  (newPart) => {
-    highlightPart(newPart);
+  (newPart, previousPart) => {
+    if (previousPart && previousPart.id !== newPart?.id) refreshPartMaterial(previousPart);
+    if (newPart) refreshPartMaterial(newPart);
     updateOrbitTarget(newPart);
+  },
+);
+
+watch(
+  () => props.polishedPartIds,
+  (ids, previousIds) => {
+    for (const part of parts) {
+      if (ids.has(part.id) !== previousIds.has(part.id)) refreshPartMaterial(part);
+    }
   },
 );
 
@@ -520,6 +541,7 @@ function loadModel() {
   loader.load(
     absolutePath,
     (gltf) => {
+      if (disposed) return;
       model = gltf.scene;
 
       // Извлечь все детали модели
@@ -538,7 +560,7 @@ function loadModel() {
           const part: ModelPart = {
             id: child.uuid,
             name: child.name || "Unnamed",
-            materialName: child.material?.name || "default",
+            materialName: (Array.isArray(child.material) ? child.material[0] : child.material)?.name || "default",
             textureSource: getSourceTextureName(child.material),
             mesh: child,
             // Извлечь описание из userData если есть
@@ -547,9 +569,8 @@ function loadModel() {
           };
           parts.push(part);
 
-          // Добавить свойство для хранения оригинального материала
-          (child as any).baseMaterial = child.material.clone();
-          (child as any).originalMaterial = child.material.clone();
+          baseMaterials.set(part.id, child.material);
+          originalMaterials.set(part.id, child.material);
 
           // Инициализировать видимость
           part.visible = true;
@@ -630,7 +651,7 @@ function onWindowResize() {
 }
 
 function onCanvasClick(event: MouseEvent) {
-  if (!containerRef.value) return;
+  if (!containerRef.value || !model) return;
 
   const rect = containerRef.value.getBoundingClientRect();
   mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -652,33 +673,51 @@ function onCanvasClick(event: MouseEvent) {
   }
 }
 
-function highlightPart(part: ModelPart | null) {
-  // Сбросить предыдущее выделение
-  parts.forEach((p) => {
-    if (p.mesh) {
-      const originalMat = (p.mesh as any).originalMaterial;
-      p.mesh.material = originalMat.clone();
-      // Сохранить все важные свойства материала
-      p.mesh.material.transparent = originalMat.transparent;
-      p.mesh.material.opacity = originalMat.opacity;
-      p.mesh.material.side = originalMat.side;
-      p.mesh.material.needsUpdate = true;
+function getMetalEnvironment() {
+  if (!metalEnvironment) {
+    const room = new RoomEnvironment();
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    metalEnvironment = pmrem.fromScene(room, 0.04);
+    room.dispose();
+    pmrem.dispose();
+  }
+  return metalEnvironment.texture;
+}
+
+function refreshPartMaterial(part: ModelPart) {
+  const original = originalMaterials.get(part.id);
+  if (disposed || !part.mesh || !original) return;
+
+  displayedMaterials.get(part.id)?.forEach((material) => material.dispose());
+  displayedMaterials.delete(part.id);
+
+  const polished = props.polishedPartIds.has(part.id);
+  const selected = props.selectedPart?.id === part.id;
+  if (!polished && !selected) {
+    part.mesh.material = original;
+    return;
+  }
+
+  const materials = (Array.isArray(original) ? original : [original]).map((source) => {
+    const material = polished
+      ? new THREE.MeshStandardMaterial({
+          color: 0xc3c9cf,
+          metalness: 1,
+          roughness: 0.12,
+          envMap: getMetalEnvironment(),
+          side: source.side,
+        })
+      : source.clone();
+
+    if (selected && material instanceof THREE.MeshStandardMaterial) {
+      material.emissive.setHex(0x4a90e2);
+      material.emissiveIntensity = polished ? 0.08 : 0.3;
     }
+    return material;
   });
 
-  // Выделить новую деталь
-  if (part && part.mesh) {
-    const originalMat = (part.mesh as any).originalMaterial;
-    const highlightMaterial = originalMat.clone();
-    highlightMaterial.emissive = new THREE.Color(0x4a90e2);
-    highlightMaterial.emissiveIntensity = 0.3;
-    // Сохранить прозрачность
-    highlightMaterial.transparent = originalMat.transparent;
-    highlightMaterial.opacity = originalMat.opacity;
-    highlightMaterial.side = originalMat.side;
-    highlightMaterial.needsUpdate = true;
-    part.mesh.material = highlightMaterial;
-  }
+  displayedMaterials.set(part.id, materials);
+  part.mesh.material = Array.isArray(original) ? materials : materials[0];
 }
 
 function updateOrbitTarget(part: ModelPart | null) {
@@ -762,20 +801,34 @@ function applyTexturePack(pack: TexturePack) {
   const applyPbrTexturesToPart = (part: ModelPart) => {
     if (!part.mesh) return;
 
-    const baseMaterial =
-      (part.mesh as any).baseMaterial ?? (part.mesh as any).originalMaterial;
+    const baseMaterial = baseMaterials.get(part.id);
+    if (!(baseMaterial instanceof THREE.MeshStandardMaterial)) return;
     const material = baseMaterial.clone();
 
-    material.transparent = baseMaterial.transparent;
-    material.opacity = baseMaterial.opacity;
-    material.side = baseMaterial.side;
-    material.alphaTest = baseMaterial.alphaTest;
-    material.depthWrite = baseMaterial.depthWrite;
+    const previous = originalMaterials.get(part.id);
+    originalMaterials.set(part.id, material);
+    refreshPartMaterial(part);
+    if (previous instanceof THREE.Material && previous !== baseMaterial) previous.dispose();
 
-    part.mesh.material = material;
-    (part.mesh as any).originalMaterial = material;
+    const loadTexture = (
+      candidates: string[],
+      apply: (texture: THREE.Texture) => void,
+      onMissing?: () => void,
+    ) => {
+      loadFirstAvailableTexture(candidates, (texture) => {
+        if (disposed || originalMaterials.get(part.id) !== material) {
+          texture.dispose();
+          return;
+        }
+        apply(texture);
+        material.needsUpdate = true;
+        if (props.selectedPart?.id === part.id && !props.polishedPartIds.has(part.id)) {
+          refreshPartMaterial(part);
+        }
+      }, onMissing);
+    };
 
-    loadFirstAvailableTexture(
+    loadTexture(
       buildTextureCandidates(
         part,
         [
@@ -790,7 +843,6 @@ function applyTexturePack(pack: TexturePack) {
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.flipY = false;
         material.map = texture;
-        material.needsUpdate = true;
       },
       () => {
         // Только для деталей с исходной текстурой: у остальных отсутствие
@@ -803,17 +855,16 @@ function applyTexturePack(pack: TexturePack) {
       },
     );
 
-    loadFirstAvailableTexture(
+    loadTexture(
       buildTextureCandidates(part, ["_metallic.png", "_metallic.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.metalness = 1;
         material.metalnessMap = texture;
-        material.needsUpdate = true;
       },
     );
 
-    loadFirstAvailableTexture(
+    loadTexture(
       buildTextureCandidates(part, [
         "_roughness.png",
         "_roughness.jpg",
@@ -822,27 +873,24 @@ function applyTexturePack(pack: TexturePack) {
         texture.flipY = false;
         material.roughness = 1;
         material.roughnessMap = texture;
-        material.needsUpdate = true;
       },
     );
 
-    loadFirstAvailableTexture(
+    loadTexture(
       buildTextureCandidates(part, ["_normal.png", "_normal.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.normalMap = texture;
-        material.needsUpdate = true;
       },
     );
 
-    loadFirstAvailableTexture(
+    loadTexture(
       buildTextureCandidates(part, ["_opacity.png", "_opacity.jpg"]),
       (texture) => {
         texture.flipY = false;
         material.alphaMap = texture;
         material.transparent = true;
         material.depthWrite = false;
-        material.needsUpdate = true;
       },
     );
   };
@@ -850,57 +898,7 @@ function applyTexturePack(pack: TexturePack) {
   console.log(`Применяю текстур-пак: ${pack.name} (${pack.path})`);
   console.log(`Всего деталей: ${parts.length}`);
 
-  parts.forEach((part) => {
-    if (part.mesh) {
-      applyPbrTexturesToPart(part);
-      return;
-
-      const texturePath = `${pack.path}/${part.materialName}_baseColor.png`;
-      const absoluteTexturePath = texturePath.startsWith("http")
-        ? texturePath
-        : new URL(texturePath, document.baseURI).href;
-
-      console.log(
-        `Деталь: ${part.name}, Материал: ${part.materialName}, Путь: ${absoluteTexturePath}`,
-      );
-
-      textureLoader.load(
-        absoluteTexturePath,
-        (texture) => {
-        if (part.mesh) {
-            console.log(
-              `✓ Текстура загружена для ${part.name} (${part.materialName})`,
-            );
-
-          const originalMat = (part.mesh as any).originalMaterial;
-          const material = originalMat.clone();
-
-            // Правильно настраиваем текстуру
-          texture.colorSpace = THREE.SRGBColorSpace;
-            texture.flipY = false; // Для GLTF текстур
-
-          material.map = texture;
-            // Сохранить все важные свойства
-            material.transparent = originalMat.transparent;
-            material.opacity = originalMat.opacity;
-            material.side = originalMat.side;
-            material.alphaTest = originalMat.alphaTest;
-            material.depthWrite = originalMat.depthWrite;
-          material.needsUpdate = true;
-
-          part.mesh.material = material;
-          (part.mesh as any).originalMaterial = material;
-        }
-        },
-        undefined,
-        (_error) => {
-          console.warn(
-            `✗ Не удалось загрузить текстуру для ${part.name} (${part.materialName}): ${absoluteTexturePath}`,
-          );
-        },
-      );
-    }
-  });
+  parts.forEach(applyPbrTexturesToPart);
 }
 
 /** Узел виден, только если виден он сам и все его предки. */
