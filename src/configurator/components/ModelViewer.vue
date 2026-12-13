@@ -76,7 +76,9 @@ let daylight: DaylightRendering;
 let resizeObserver: ResizeObserver | undefined;
 let disposed = false;
 let modelRadius = 2;
-const ambientOcclusion = ref(true);
+// GTAO дорогой (несколько полноэкранных проходов на кадр): по умолчанию
+// выключен, пользователь включает флажком AO на поддерживаемых GPU.
+const ambientOcclusion = ref(false);
 const aoAvailable = ref(false);
 const showGrid = ref(false);
 

@@ -94,13 +94,17 @@ export class DaylightRendering {
     this.sky = makeSky(false);
     scene.background = this.sky;
     scene.backgroundIntensity = 1.05;
-    if (this.aoAvailable) {
-      const hdr = makeSky(true);
+    // IBL-окружение не привязываем к EXT_color_buffer_float: без float-целей
+    // (нет GTAO) PMREM строится из LDR-панорамы — мягкие отражения без
+    // ярких солнечных бликов HDR-версии, зато код окружения работает и
+    // проверяется на любом GPU, а не только там, где есть GTAO.
+    {
+      const hdr = this.aoAvailable ? makeSky(true) : null;
       const generator = new THREE.PMREMGenerator(renderer);
-      this.environment = generator.fromEquirectangular(hdr);
+      this.environment = generator.fromEquirectangular(hdr ?? this.sky);
       scene.environment = this.environment.texture;
       scene.environmentIntensity = 0.8;
-      hdr.dispose();
+      hdr?.dispose();
       generator.dispose();
     }
 
