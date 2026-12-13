@@ -24,6 +24,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { ModelPart, PartNode, TexturePack } from "../types/models";
 import { clampAnimationTime, isPlayableClip } from "../animation/playback";
 import { getTextureLookupNames } from "../textures/keys";
+import { PartEdges } from "../rendering/partEdges";
 
 interface Props {
   modelPath: string;
@@ -32,6 +33,7 @@ interface Props {
   /** id скрытых узлов иерархии (Object3D.uuid). */
   hiddenNodeIds: Set<string>;
   focusOnSelectedPart?: boolean;
+  showPartEdges?: boolean;
   isAnimationPlaying?: boolean;
   animationTime?: number;
   animationSpeed?: number;
@@ -63,6 +65,9 @@ let directionalLight: THREE.DirectionalLight;
 let lightHelperGroup: THREE.Group;
 let lightSprite: THREE.Sprite;
 let lightLine: THREE.Line;
+let partEdges: PartEdges | undefined;
+let edgePoseVersion = 0;
+let disposed = false;
 
 const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
@@ -89,6 +94,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  partEdges?.dispose();
   window.removeEventListener("resize", onWindowResize);
   containerRef.value?.removeEventListener("click", onCanvasClick);
   containerRef.value?.removeEventListener("mousemove", onMouseMove);
@@ -148,6 +155,11 @@ watch(
 );
 
 watch(
+  () => props.showPartEdges,
+  (visible) => partEdges?.setEnabled(visible === true),
+);
+
+watch(
   () => props.focusOnSelectedPart,
   () => {
     updateOrbitTarget(props.selectedPart);
@@ -179,6 +191,7 @@ watch(
     if (isPlaying && currentAction.time >= currentDuration - 1e-5) {
       currentAction.reset().play();
       mixer.update(0);
+      edgePoseVersion++;
       emit("animationTimeUpdate", 0);
     }
     currentAction.paused = !isPlaying;
@@ -194,6 +207,7 @@ watch(
     const position = clampAnimationTime(time, currentDuration);
     currentAction.time = position;
     mixer.update(0); // Поза применяется и на паузе.
+    edgePoseVersion++;
     emit("animationTimeUpdate", position);
   },
   { flush: "sync" },
@@ -520,6 +534,7 @@ function loadModel() {
   loader.load(
     absolutePath,
     (gltf) => {
+      if (disposed) return;
       model = gltf.scene;
 
       // Извлечь все детали модели
@@ -589,6 +604,8 @@ function loadModel() {
         }
       }
 
+      partEdges = new PartEdges(scene, model);
+      partEdges.setEnabled(props.showPartEdges === true);
       emit("partsLoaded", parts, buildPartTree(model));
       console.log("Модель загружена успешно, деталей:", parts.length);
     },
@@ -610,10 +627,12 @@ function animate() {
   const delta = Math.min(clock.getDelta(), 0.1);
   if (mixer && currentAction && props.isAnimationPlaying) {
     mixer.update(delta);
+    edgePoseVersion++;
     emit("animationTimeUpdate", currentAction.time);
   }
 
   controls.update();
+  partEdges?.update(edgePoseVersion);
   renderer.render(scene, camera);
 }
 
@@ -630,7 +649,7 @@ function onWindowResize() {
 }
 
 function onCanvasClick(event: MouseEvent) {
-  if (!containerRef.value) return;
+  if (!containerRef.value || !model) return;
 
   const rect = containerRef.value.getBoundingClientRect();
   mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;

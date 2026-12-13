@@ -64,7 +64,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     seekTime: undefined,
   });
 
-  const view = reactive({ focusOnSelectedPart: false });
+  const view = reactive({ focusOnSelectedPart: false, showPartEdges: false });
   const light = reactive({ x: 5, y: 10, z: 7 });
   const showLightHelper = ref(true);
 
@@ -243,6 +243,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   }
 
   function resetConfiguration(): void {
+    view.showPartEdges = false;
     selectedPart.value = null;
     selectedTexturePack.value = model.texturePacks?.[0] ?? null;
   }
