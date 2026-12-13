@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { EDGE_BASE_WIDTH, EDGE_MIN_WIDTH, EDGE_MAX_WIDTH, edgeWidth, PartEdges } from "../src/configurator/rendering/partEdges";
 
-test("контуры не содержат диагоналей граней и не меняют модель", () => {
+test("контуры не содержат диагоналей граней и не меняют модель", async () => {
   const scene = new THREE.Scene();
   const model = new THREE.Group();
   const nested = new THREE.Group();
@@ -18,7 +18,7 @@ test("контуры не содержат диагоналей граней и 
   expect(group.visible).toBe(false);
   expect(group.children).toHaveLength(0);
 
-  contours.setEnabled(true);
+  await contours.setEnabled(true);
   const line = group.children[0] as LineSegments2;
   // Куб: 12 инстансов-сегментов, без шести диагоналей граней.
   expect(line.geometry.getAttribute("instanceStart").count).toBe(12);
@@ -47,12 +47,12 @@ test("контуры не содержат диагоналей граней и 
   let materialDisposed = false;
   line.geometry.addEventListener("dispose", () => { disposed = true; });
   line.material.addEventListener("dispose", () => { materialDisposed = true; });
-  contours.setEnabled(false);
+  await contours.setEnabled(false);
   expect(group.children).toHaveLength(0);
   expect(group.visible).toBe(false);
   expect(disposed).toBe(true);
   expect(materialDisposed).toBe(true);
-  contours.setEnabled(true);
+  await contours.setEnabled(true);
   expect(group.children).toHaveLength(1);
   contours.dispose();
   expect(scene.getObjectByName("part-edges")).toBeUndefined();
@@ -60,7 +60,7 @@ test("контуры не содержат диагоналей граней и 
   material.dispose();
 });
 
-test("морф-анимация обновляет координаты рёбер", () => {
+test("морф-анимация обновляет координаты рёбер", async () => {
   const scene = new THREE.Scene();
   const geometry = new THREE.PlaneGeometry(1, 1);
   const base = geometry.getAttribute("position");
@@ -75,7 +75,7 @@ test("морф-анимация обновляет координаты рёбе
   const mesh = new THREE.Mesh(geometry, material);
   scene.add(mesh);
   const contours = new PartEdges(scene, mesh);
-  contours.setEnabled(true);
+  await contours.setEnabled(true);
   const line = scene.getObjectByName("part-edges")!.children[0] as LineSegments2;
   mesh.morphTargetInfluences![0] = 1;
   contours.update(1);
@@ -88,7 +88,7 @@ test("морф-анимация обновляет координаты рёбе
   material.dispose();
 });
 
-test("скелетная анимация перемещает контуры вместе с мешем", () => {
+test("скелетная анимация перемещает контуры вместе с мешем", async () => {
   const scene = new THREE.Scene();
   const geometry = new THREE.PlaneGeometry(1, 1);
   const count = geometry.getAttribute("position").count;
@@ -105,7 +105,7 @@ test("скелетная анимация перемещает контуры в
   const skeleton = new THREE.Skeleton([bone]);
   mesh.bind(skeleton);
   const contours = new PartEdges(scene, mesh);
-  contours.setEnabled(true);
+  await contours.setEnabled(true);
   const line = scene.getObjectByName("part-edges")!.children[0] as LineSegments2;
   bone.position.z = 2;
   contours.update(1);
@@ -119,7 +119,68 @@ test("скелетная анимация перемещает контуры в
   material.dispose();
 });
 
-test("ширина рёбер пропорциональна габаритам и масштабу каждой детали", () => {
+// Шов скелетной модели: общее ребро двух граней — дубли вершин в одних
+// координатах, но с разными костями. Концы этого ребра обязаны следовать
+// за своими костями по обе стороны шва, а не за первой вершиной с той же
+// позицией (старый поиск по позиции давал обе стороны на одной кости).
+test("концы ребра на шве следуют за своими костями", async () => {
+  const scene = new THREE.Scene();
+  // Общая грань-стык S0(0,0,0)-S1(0,1,0); грани развёрнуты на 90°.
+  const positions = new Float32Array([
+    0, 0, 0, 0, 1, 0, -1, 0.5, 0, // грань кости 0
+    0, 0, 0, 0, 0.5, 1, 0, 1, 0,   // грань кости 1 (дубли S0/S1)
+  ]);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  const skinIndex = new Uint16Array(24);
+  for (let i = 12; i < 24; i++) skinIndex[i] = 1; // вершины 3–5 — кость 1
+  const weights = new Float32Array(24);
+  for (let i = 0; i < 6; i++) weights[i * 4] = 1;
+  geometry.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIndex, 4));
+  geometry.setAttribute("skinWeight", new THREE.Float32BufferAttribute(weights, 4));
+  const material = new THREE.MeshStandardMaterial();
+  const mesh = new THREE.SkinnedMesh(geometry, material);
+  const bone0 = new THREE.Bone();
+  const bone1 = new THREE.Bone();
+  mesh.add(bone0, bone1);
+  scene.add(mesh);
+  scene.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton([bone0, bone1]);
+  mesh.bind(skeleton);
+
+  const contours = new PartEdges(scene, mesh);
+  await contours.setEnabled(true);
+  const line = scene.getObjectByName("part-edges")!.children[0] as LineSegments2;
+
+  bone0.position.z = 2;
+  bone1.position.z = 5;
+  contours.update(1);
+
+  const zsAtY = (y: number): number[] => {
+    const zs: number[] = [];
+    for (const name of ["instanceStart", "instanceEnd"]) {
+      const attr = line.geometry.getAttribute(name);
+      for (let i = 0; i < attr.count; i++) {
+        if (Math.abs(attr.getX(i)) < 1e-6 && Math.abs(attr.getY(i) - y) < 1e-6) {
+          zs.push(attr.getZ(i));
+        }
+      }
+    }
+    return zs;
+  };
+  // Оба конца общего ребра на обеих костях.
+  for (const y of [0, 1]) {
+    const zs = zsAtY(y);
+    expect(zs.some((z) => Math.abs(z - 2) < 1e-6), `y=${y}: кость 0`).toBe(true);
+    expect(zs.some((z) => Math.abs(z - 5) < 1e-6), `y=${y}: кость 1`).toBe(true);
+  }
+  contours.dispose();
+  skeleton.dispose();
+  geometry.dispose();
+  material.dispose();
+});
+
+test("ширина рёбер пропорциональна габаритам и масштабу каждой детали", async () => {
   const scene = new THREE.Scene();
   const root = new THREE.Group();
   const material = new THREE.MeshStandardMaterial();
@@ -131,7 +192,7 @@ test("ширина рёбер пропорциональна габаритам 
   root.add(small, large, flat, thin);
   scene.add(root);
   const contours = new PartEdges(scene, root);
-  contours.setEnabled(true);
+  await contours.setEnabled(true);
   const width = (name: string) => (scene.getObjectByName(`edges:${name}`) as LineSegments2).material.linewidth;
   const initial = width("small");
   expect(width("large")).toBeGreaterThan(width("flat"));
@@ -153,6 +214,25 @@ test("ширина рёбер пропорциональна габаритам 
   contours.dispose();
   for (const mesh of [small, large, flat, thin]) mesh.geometry.dispose();
   material.dispose();
+});
+
+test("отключение во время асинхронной сборки отменяет её без остатков", async () => {
+  const scene = new THREE.Scene();
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+  scene.add(mesh);
+  const contours = new PartEdges(scene, mesh);
+  const group = scene.getObjectByName("part-edges")!;
+
+  const pending = contours.setEnabled(true);
+  await contours.setEnabled(false);
+  await pending;
+
+  expect(group.visible).toBe(false);
+  expect(group.children).toHaveLength(0);
+  contours.dispose();
+  geometry.dispose();
+  (mesh.material as THREE.Material).dispose();
 });
 
 test("толщина ограничена экранными пикселями и не зависит от единиц модели", () => {

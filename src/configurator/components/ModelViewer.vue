@@ -156,7 +156,7 @@ watch(
 
 watch(
   () => props.showPartEdges,
-  (visible) => partEdges?.setEnabled(visible === true),
+  (visible) => void partEdges?.setEnabled(visible === true),
 );
 
 watch(
@@ -605,7 +605,7 @@ function loadModel() {
       }
 
       partEdges = new PartEdges(scene, model);
-      partEdges.setEnabled(props.showPartEdges === true);
+      void partEdges.setEnabled(props.showPartEdges === true);
       emit("partsLoaded", parts, buildPartTree(model));
       console.log("Модель загружена успешно, деталей:", parts.length);
     },
