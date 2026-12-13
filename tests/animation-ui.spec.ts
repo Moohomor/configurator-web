@@ -63,4 +63,31 @@ test.describe("плашка анимации", () => {
     await expect(app.locator(".pill")).toBeVisible();
     await expect(app.locator(".controls-body")).toHaveCount(0);
   });
+
+  // Редуктор Ч-100 — 47 клипов разной длины (4,2–39,2 с). Общая шкала —
+  // самый длинный клип, и конец короткого клипа не должен останавливать
+  // остальные: с выключенным «Повтором» воспроизведение обязано пройти
+  // отметку 5 с (раньше finished самого короткого клипа ставил всё на паузу).
+  test("без повтора анимация не останавливается на коротком клипе", async ({ page }) => {
+    await page.goto(`/index.html?lesson=${LESSON}`);
+    const app = page.locator(".app");
+
+    await expect(app.locator(".animation-controls")).toBeVisible({ timeout: 90_000 });
+    await app.locator(".pill-expand").click();
+    await expect(app.locator(".progress-bar")).toBeVisible();
+
+    await app.getByRole("checkbox", { name: "Повтор" }).uncheck();
+    await app.locator(".speed-trigger").click();
+    await app.getByRole("option", { name: "2x", exact: true }).click();
+    await app.getByRole("button", { name: "Воспроизвести" }).click();
+
+    const bar = app.locator(".progress-bar");
+    await expect
+      .poll(
+        async () => Number((await bar.getAttribute("aria-valuenow")) ?? 0) > 5,
+        { timeout: 45_000 },
+      )
+      .toBe(true);
+    await expect(app.getByRole("button", { name: "Пауза" })).toBeVisible();
+  });
 });

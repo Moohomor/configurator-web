@@ -29,6 +29,7 @@ interface Props {
   modelPath: string;
   selectedPart: ModelPart | null;
   selectedTexturePack: TexturePack | null;
+  /** id скрытых узлов иерархии (Object3D.uuid). */
   hiddenNodeIds: Set<string>;
   focusOnSelectedPart?: boolean;
   isAnimationPlaying?: boolean;
@@ -37,6 +38,8 @@ interface Props {
   animationLoop?: boolean;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
+  /** Показывать ли управление освещением (состояние — в useConfigurator). */
+  showLightingUI?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -70,15 +73,15 @@ const tooltipPos = reactive({ x: 0, y: 0 });
 let mixer: THREE.AnimationMixer | null = null;
 let currentAction: THREE.AnimationAction | null = null; // для совместимости — первый клип
 let actions: THREE.AnimationAction[] = [];              // ВСЕ клипы
+/** Самый длинный клип: задаёт длительность общей шкалы времени и её конец. */
+let longestAction: THREE.AnimationAction | null = null;
 let currentDuration = 0;
 let clock: THREE.Clock;
 
 const parts: ModelPart[] = [];
+// Так как модель принудительно центрируется в сцене (см. loadModel),
+// базовый pivot для вращения по умолчанию - мировой (0,0,0).
 const defaultOrbitTarget = new THREE.Vector3(0, 0, 0);
-
-// Локальное состояние освещения
-const LIGHTING_UI_KEY = 'configurator:showLightingUI';
-const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
 
 onMounted(() => {
   clock = new THREE.Clock();
@@ -88,15 +91,13 @@ onMounted(() => {
   window.addEventListener("resize", onWindowResize);
   containerRef.value?.addEventListener("click", onCanvasClick);
   containerRef.value?.addEventListener("mousemove", onMouseMove);
-  window.addEventListener('configurator:lighting-ui', onLightingUIEvent);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("resize", onWindowResize);
   containerRef.value?.removeEventListener("click", onCanvasClick);
   containerRef.value?.removeEventListener("mousemove", onMouseMove);
-  window.removeEventListener('configurator:lighting-ui', onLightingUIEvent);
-  
+
   cancelAnimationFrame(animationId);
   if (mixer) {
     mixer.stopAllAction();
@@ -104,16 +105,18 @@ onBeforeUnmount(() => {
   }
   actions = [];
   currentAction = null;
+  longestAction = null;
 
   renderer.dispose();
   controls.dispose();
 });
 
-function onLightingUIEvent(e: Event) {
-  const value = (e as CustomEvent).detail === true;
-  showLightingUI.value = value;
-  applyLightingUI(value);
-}
+// Состояние тумблера освещения приходит пропом из useConfigurator —
+// никаких window-событий и локального storage у вьюера нет.
+watch(
+  () => props.showLightingUI,
+  (visible) => applyLightingUI(visible === true),
+);
 
 function applyLightingUI(enabled: boolean) {
   if (!renderer) return;
@@ -147,6 +150,7 @@ function applyLightingUI(enabled: boolean) {
   }
 }
 
+// Обработка движения мыши для тултипа
 function onMouseMove(event: MouseEvent) {
   if (!containerRef.value || !model) return;
 
@@ -159,6 +163,7 @@ function onMouseMove(event: MouseEvent) {
   tooltipPos.y = event.clientY - rect.top + 15;
 
   raycaster.setFromCamera(mouse, camera);
+  // Скрытые узлы raycaster не пропускает сам — отфильтровываем вручную.
   const intersects = raycaster
     .intersectObjects(model.children, true)
     .filter((hit) => isEffectivelyVisible(hit.object));
@@ -212,21 +217,35 @@ watch(
   { deep: true },
 );
 
+// Пауза не перематывает: с нуля начинается только повтор после конца
+// общей шкалы (самого длинного клипа), а не после конца любого клипа.
 watch(
   () => props.isAnimationPlaying,
   (isPlaying) => {
     if (!mixer || actions.length === 0) return;
+    if (isPlaying && longestAction && longestAction.time >= currentDuration - 1e-5) {
+      resetAllActions();
+      mixer.update(0);
+      emit("animationTimeUpdate", 0);
+      return;
+    }
     for (const action of actions) {
-      if (isPlaying && action.time >= action.getClip().duration - 1e-5) {
-        action.reset().play();
-      }
       action.paused = !isPlaying;
     }
     mixer.update(0);
-    if (isPlaying) emit("animationTimeUpdate", 0);
+    if (isPlaying) emit("animationTimeUpdate", longestAction?.time ?? 0);
   },
 );
 
+function resetAllActions(): void {
+  for (const action of actions) {
+    action.reset().play();
+    action.paused = props.isAnimationPlaying !== true;
+  }
+}
+
+// Сюда приходят только явные перемотки. Привязывать проп к текущему
+// времени нельзя: тогда каждый кадр откатывал бы микшер назад.
 watch(
   () => props.animationTime,
   (time) => {
@@ -235,7 +254,7 @@ watch(
       const dur = action.getClip().duration;
       action.time = clampAnimationTime(time, dur);
     }
-    mixer.update(0);
+    mixer.update(0); // Поза применяется и на паузе.
     emit("animationTimeUpdate", clampAnimationTime(time, currentDuration));
   },
   { flush: "sync" },
@@ -249,19 +268,26 @@ watch(
   },
 );
 
-watch(
-  () => props.animationLoop,
-  (loop) => {
-    for (const action of actions) configureLoop(action, loop !== false);
-  },
-);
-
-function configureLoop(action: THREE.AnimationAction, loop: boolean) {
-  action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
-  action.clampWhenFinished = !loop;
+// Повтор у многоклиповой модели — общий, по всей шкале: каждый клип
+// играет один раз и встаёт в конечную позу (clamp), а перезапуск всех
+// клипов при достижении конца шкалы делает onAnimationFinished ниже.
+// Отдельный LoopRepeat у коротких клипов гонял бы их сегменты по кругу
+// внутри чужого таймлайна, а LoopOnce без фильтра finished-паузы ниже
+// останавливал бы всё в конце самого короткого клипа.
+function configureTimelineAction(action: THREE.AnimationAction) {
+  action.setLoop(THREE.LoopOnce, 1);
+  action.clampWhenFinished = true;
 }
 
-function onAnimationFinished() {
+function onAnimationFinished(event: { action: THREE.AnimationAction }) {
+  // Короткие клипы заканчиваются раньше общей шкалы — это не конец
+  // анимации: их позы просто удерживаются (clampWhenFinished).
+  if (event.action !== longestAction) return;
+  if (props.animationLoop !== false && props.isAnimationPlaying) {
+    resetAllActions();
+    emit("animationTimeUpdate", 0);
+    return;
+  }
   emit("animationTimeUpdate", currentDuration);
   emit("animationFinished");
 }
@@ -289,7 +315,7 @@ watch(
 watch(
   () => props.showLightHelper,
   (visible) => {
-    if (lightHelperGroup && showLightingUI.value) {
+    if (lightHelperGroup && props.showLightingUI === true) {
       lightHelperGroup.visible = visible ?? true;
     }
   },
@@ -442,7 +468,7 @@ function initScene() {
   mouse = new THREE.Vector2();
 
   // Применяем начальное состояние освещения
-  applyLightingUI(showLightingUI.value);
+  applyLightingUI(props.showLightingUI === true);
 }
 
 function applyEmbeddedVertexColors(mesh: THREE.Mesh) {
@@ -538,17 +564,23 @@ function getSourceTextureName(
 ): string | undefined {
   const first = Array.isArray(material) ? material[0] : material;
   if (!(first instanceof THREE.MeshStandardMaterial)) return undefined;
+  // GLTFLoader пишет сюда URI картинки для внешних glTF-текстур; у GLB
+  // со встроенными картинками имя пустое — тогда работает фолбэк на материал.
   return first.map?.name || undefined;
 }
 
 function loadModel() {
   const loader = new GLTFLoader();
 
+  // Преобразовать относительный путь в абсолютный для работы внутри iframe
   let absolutePath: string;
 
   if (props.modelPath.startsWith("http")) {
+    // Уже абсолютный URL
     absolutePath = props.modelPath;
   } else {
+    // Относительный путь - резолвим относительно самого курса (document.baseURI),
+    // чтобы пути работали и в iframe LMS, и при открытии страницы напрямую.
     const baseUrl = document.baseURI;
     absolutePath = new URL(props.modelPath, baseUrl).href;
   }
@@ -560,6 +592,7 @@ function loadModel() {
     (gltf) => {
       model = gltf.scene;
 
+      // Извлечь все детали модели
       model.traverse((child) => {
         if (child instanceof THREE.Mesh) {
           child.castShadow = true;
@@ -583,6 +616,7 @@ function loadModel() {
           };
           parts.push(part);
 
+          // Добавить свойство для хранения оригинального материала
           (child as any).baseMaterial = child.material.clone();
           (child as any).originalMaterial = child.material.clone();
 
@@ -595,48 +629,48 @@ function loadModel() {
         applyTexturePack(props.selectedTexturePack);
       }
 
+      // Центрировать модель
       const box = new THREE.Box3().setFromObject(model);
       const center = box.getCenter(new THREE.Vector3());
       model.position.x -= center.x;
       model.position.z -= center.z;
       model.position.y -= box.min.y;
 
-      // Диагностика: какие анимации есть в файле
-      console.log("Всего анимаций в файле:", gltf.animations.length);
-      gltf.animations.forEach((clip, idx) => {
-        console.log(`  Анимация ${idx}: "${clip.name}", длительность: ${clip.duration.toFixed(3)}с, треков: ${clip.tracks.length}`);
-        clip.tracks.forEach((track, tIdx) => {
-          console.log(`    Трек ${tIdx}: ${track.name}, ключей: ${track.times.length}`);
-        });
-      });
-
+      // В glTF бывают «анимации» из одной статичной позы (например,
+      // у 81-775 и TEM23). Воспроизводить там нечего.
       const playableClips = gltf.animations.filter(isPlayableClip);
-      console.log("Проходят фильтр isPlayableClip:", playableClips.length);
 
       if (playableClips.length > 0) {
         mixer = new THREE.AnimationMixer(model);
 
-        // Запускаем ВСЕ клипы одновременно — иначе двигается только одна деталь
+        // Запускаем ВСЕ клипы одновременно — иначе двигается только одна деталь.
+        // Каждая деталь может быть отдельным клипом со своей длительностью,
+        // поэтому шкала времени — самый длинный клип (currentDuration),
+        // а порядок/повтор обеспечивает onAnimationFinished выше.
         actions = playableClips.map((clip) => {
           const action = mixer!.clipAction(clip);
           action.timeScale = props.animationSpeed ?? 1;
-          configureLoop(action, props.animationLoop !== false);
+          configureTimelineAction(action);
           action.play();
-          action.paused = false; // автозапуск
+          action.paused = props.isAnimationPlaying !== true;
           return action;
         });
 
         // Первый клип держим в currentAction — UI-ползунок/время смотрят на него
         currentAction = actions[0] ?? null;
         currentDuration = Math.max(...playableClips.map((c) => c.duration));
+        longestAction =
+          actions.find((a) => a.getClip().duration === currentDuration) ??
+          actions[0] ??
+          null;
 
         mixer.addEventListener("finished", onAnimationFinished);
         emit("animationsLoaded", true, currentDuration);
-        console.log("✅ Запущено анимаций:", actions.length, "Общая длительность:", currentDuration);
+        console.log("Воспроизводимых анимаций:", playableClips.length, "Длительность:", currentDuration);
       } else {
         emit("animationsLoaded", false, 0);
         if (gltf.animations.length > 0) {
-          console.warn("⚠️ Анимации есть в файле, но отфильтрованы как статичные. Проверь isPlayableClip");
+          console.info("Модель содержит только статичные ключевые кадры — воспроизведение недоступно");
         }
       }
 
@@ -644,7 +678,7 @@ function loadModel() {
       console.log("Модель загружена успешно, деталей:", parts.length);
 
       // После загрузки модели применяем состояние освещения
-      applyLightingUI(showLightingUI.value);
+      applyLightingUI(props.showLightingUI === true);
     },
     undefined,
     (error) => {
@@ -658,10 +692,14 @@ function loadModel() {
 function animate() {
   animationId = requestAnimationFrame(animate);
 
+  // Часы читаются каждый кадр, в том числе на паузе: иначе первый getDelta()
+  // после снятия паузы проглотил бы всю паузу. Скачки из фоновой вкладки
+  // ограничиваем, чтобы модель не прыгала вперёд.
   const delta = Math.min(clock.getDelta(), 0.1);
   if (mixer && actions.length > 0 && props.isAnimationPlaying) {
     mixer.update(delta);
-    const ref = currentAction ?? actions[0];
+    // Время общей шкалы — у самого длинного клипа, не у первого в файле.
+    const ref = longestAction ?? currentAction ?? actions[0];
     if (ref) emit("animationTimeUpdate", ref.time);
   }
 

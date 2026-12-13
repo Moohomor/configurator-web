@@ -156,6 +156,7 @@ import PartsTree from "./PartsTree.vue";
 
 interface Props {
   parts: ModelPart[];
+  /** Иерархия модели для дерева деталей. */
   partTree: PartNode[];
   hiddenNodeIds: Set<string>;
   texturePacks?: TexturePack[];
@@ -163,7 +164,14 @@ interface Props {
   selectedTexturePack: TexturePack | null;
   lightPosition?: { x: number; y: number; z: number };
   showLightHelper?: boolean;
+  /** Показывать ли блок управления освещением (состояние — в useConfigurator). */
+  showLightingUI?: boolean;
+  /** Заголовок панели (в уроках — название модели). */
   title?: string;
+  /**
+   * Подпись кнопки возврата. Пустая строка — кнопки нет; по умолчанию
+   * тоже нет: возврат к каталогу внутри SCO ломает сессию LMS.
+   */
   backLabel?: string;
 }
 
@@ -183,18 +191,14 @@ const emit = defineEmits<{
   reset: [];
   lightPositionChange: [pos: { x: number; y: number; z: number }];
   lightHelperToggle: [visible: boolean];
+  toggleLightingUI: [visible: boolean];
 }>();
 
-// Локальное состояние тумблера с сохранением в localStorage
-const LIGHTING_UI_KEY = 'configurator:showLightingUI';
-const showLightingUI = ref(localStorage.getItem(LIGHTING_UI_KEY) === 'true');
-
 function onToggleLightingUI(value: boolean) {
-  showLightingUI.value = value;
-  localStorage.setItem(LIGHTING_UI_KEY, String(value));
-  // Отправляем событие в ModelViewer для отключения освещения
-  window.dispatchEvent(new CustomEvent('configurator:lighting-ui', { detail: value }));
+  emit('toggleLightingUI', value);
 }
+
+// ── Управление источником света ─────────────────────────────────
 
 const PAD_RANGE = 15;
 const padRef = ref<HTMLDivElement | null>(null);

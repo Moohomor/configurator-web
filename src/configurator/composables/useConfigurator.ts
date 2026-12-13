@@ -1,3 +1,11 @@
+/* =====================================================================
+ * configurator/composables/useConfigurator.ts
+ * Состояние 3D-конфигуратора и семантические события.
+ *
+ * Раньше всё это лежало прямо в App.vue вместе с логикой SCORM и
+ * загрузкой каталога. Теперь состояние тестируемо и переиспользуемо,
+ * а страницы (каталог / урок) просто подписываются на события.
+ * ===================================================================== */
 import { reactive, ref, shallowRef, watch, type Ref } from "vue";
 import type { Model, ModelPart, PartNode, TexturePack } from "../types/models";
 import type {
@@ -9,6 +17,7 @@ import type {
 
 export interface UseConfiguratorOptions {
   model: Model;
+  /** Подписка на события конфигуратора (её же вешает SCORM-трекер). */
   onEvent?: ConfiguratorEventHandler;
 }
 
@@ -32,9 +41,13 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   const { model, onEvent } = options;
 
   const parts = reactive<ModelPart[]>([]);
+  /** Иерархия модели (как в Outliner): все узлы файла без фильтрации. */
   const partTree = ref<PartNode[]>([]);
+  /** id скрытых узлов. Множество заменяется целиком — так срабатывают watch. */
   const hiddenNodeIds = shallowRef<Set<string>>(new Set());
+  /** id узла → id родителя (для показа предков и подсчёта видимости). */
   let parentById = new Map<string, string | null>();
+  /** id узла → id прямых потомков (для показа всего поддерева группы). */
   let childrenById = new Map<string, string[]>();
   const selectedPart = ref<ModelPart | null>(null);
   const selectedTexturePack = ref<TexturePack | null>(
@@ -53,17 +66,33 @@ export function useConfigurator(options: UseConfiguratorOptions) {
 
   const view = reactive({ focusOnSelectedPart: false });
   const light = reactive({ x: 5, y: 10, z: 7 });
+  const showLightHelper = ref(false);
 
-  // Тумблер "показать управление освещением" — по умолчанию ВЫКЛ
-  const LIGHTING_UI_KEY = 'configurator:showLightingUI';
-  const savedShowLightingUI = localStorage.getItem(LIGHTING_UI_KEY);
-  const showLightingUI = ref(savedShowLightingUI === 'true');
+  // Тумблер «показать управление освещением» — по умолчанию ВЫКЛ. Это
+  // единственный источник состояния: LessonPage пробрасывает значение в
+  // ConfigSidebar и ModelViewer пропсами, как light/showLightHelper.
+  // localStorage в LMS-iframe может быть недоступен (Opaque origin,
+  // приватный режим) — чтение/запись обязаны быть безопасными, иначе
+  // setup урока падает целиком (паттерн BrowserStorageRuntime).
+  const LIGHTING_UI_KEY = "configurator:showLightingUI";
+
+  function readShowLightingUI(): boolean {
+    try {
+      return localStorage.getItem(LIGHTING_UI_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  const showLightingUI = ref(readShowLightingUI());
 
   watch(showLightingUI, (newValue) => {
-    localStorage.setItem(LIGHTING_UI_KEY, String(newValue));
+    try {
+      localStorage.setItem(LIGHTING_UI_KEY, String(newValue));
+    } catch {
+      /* хранилище недоступно — настройка просто не запомнится */
+    }
   });
-
-  const showLightHelper = ref(false);
 
   const panels = {
     sidebarOpen: ref(false),
@@ -71,12 +100,16 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     infoPanelOpen: ref(false),
   };
 
+  /* ---- события -------------------------------------------------- */
+
   function emit<E extends ConfiguratorEvent>(
     event: E,
     payload: ConfiguratorEventMap[E],
   ): void {
     onEvent?.({ event, payload } as ConfiguratorEventSignal);
   }
+
+  /* ---- детали --------------------------------------------------- */
 
   function indexTree(nodes: PartNode[], parent: string | null): void {
     for (const node of nodes) {
@@ -93,6 +126,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     return true;
   }
 
+  /** Деталь видна, только если скрыт не сам меш и не один из его предков. */
   function syncPartsVisibility(): void {
     parts.forEach((part) => {
       part.visible = isNodeEffectivelyVisible(part.id);
@@ -109,6 +143,9 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     childrenById = new Map();
     indexTree(tree, null);
     hiddenNodeIds.value = new Set();
+    // 3D-сцена загружена целиком — событие для SCORM-слоя.
+    // hasAnimations к этому моменту уже известен: ModelViewer присылает
+    // animationsLoaded перед partsLoaded.
     emit("model-loaded", {
       model,
       parts: loaded.length,
@@ -121,9 +158,15 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     emit("part-selected", { part });
   }
 
+  /**
+   * Глаз у узла. Скрытие прячет всё поддерево; показ узла заодно показывает
+   * его предков, иначе после «Скрыть все» включённая деталь осталась бы невидимой.
+   */
   function toggleNodeVisibility(id: string): void {
     const next = new Set(hiddenNodeIds.value);
     if (!isNodeEffectivelyVisible(id)) {
+      // Показ: убираем узел, его предков и всё поддерево — иначе после
+      // «Скрыть все» раскрытая группа оказалась бы пустой.
       next.delete(id);
       for (let cur = parentById.get(id); cur; cur = parentById.get(cur)) {
         next.delete(cur);
@@ -134,6 +177,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
       };
       revealSubtree(id);
     } else {
+      // three.js скрывает поддерево вместе с узлом — достаточно самого id.
       next.add(id);
     }
     hiddenNodeIds.value = next;
@@ -145,6 +189,8 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     syncPartsVisibility();
   }
 
+  /* ---- текстуры и освещение ------------------------------------- */
+
   function selectTexturePack(pack: TexturePack): void {
     selectedTexturePack.value = pack;
     emit("texture-changed", { pack });
@@ -155,6 +201,8 @@ export function useConfigurator(options: UseConfiguratorOptions) {
     light.y = position.y;
     light.z = position.z;
   }
+
+  /* ---- анимация ------------------------------------------------- */
 
   function onAnimationsLoaded(hasAnimations: boolean, duration: number): void {
     animation.hasAnimations = hasAnimations;
@@ -198,6 +246,8 @@ export function useConfigurator(options: UseConfiguratorOptions) {
   function changeAnimationLoop(loop: boolean): void {
     animation.loop = loop;
   }
+
+  /* ---- панели --------------------------------------------------- */
 
   function toggleSidebar(): void {
     panels.sidebarOpen.value = !panels.sidebarOpen.value;
