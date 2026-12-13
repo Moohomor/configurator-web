@@ -1,5 +1,13 @@
 <template>
   <div ref="containerRef" class="viewer-container">
+    <div class="render-options" @click.stop @pointerdown.stop @mousemove.stop>
+      <label v-if="aoAvailable" title="Контактное затенение деталей (GTAO)">
+        <input v-model="ambientOcclusion" type="checkbox" /> AO
+      </label>
+      <label title="Координатная сетка пола">
+        <input v-model="showGrid" type="checkbox" /> Сетка
+      </label>
+    </div>
     <div 
       v-if="hoveredPart" 
       class="model-tooltip"
@@ -24,6 +32,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { ModelPart, PartNode, TexturePack } from "../types/models";
 import { clampAnimationTime, isPlayableClip } from "../animation/playback";
 import { getTextureLookupNames } from "../textures/keys";
+import { DaylightRendering } from "../rendering/daylight";
 
 interface Props {
   modelPath: string;
@@ -63,6 +72,13 @@ let directionalLight: THREE.DirectionalLight;
 let lightHelperGroup: THREE.Group;
 let lightSprite: THREE.Sprite;
 let lightLine: THREE.Line;
+let daylight: DaylightRendering;
+let resizeObserver: ResizeObserver | undefined;
+let disposed = false;
+let modelRadius = 2;
+const ambientOcclusion = ref(true);
+const aoAvailable = ref(false);
+const showGrid = ref(false);
 
 const hoveredPart = ref<ModelPart | null>(null);
 const tooltipPos = reactive({ x: 0, y: 0 });
@@ -74,8 +90,7 @@ let currentDuration = 0;
 let clock: THREE.Clock;
 
 const parts: ModelPart[] = [];
-// Так как модель принудительно центрируется в сцене (см. loadModel),
-// базовый pivot для вращения по умолчанию - мировой (0,0,0).
+// Базовый pivot — центр габаритов загруженной модели.
 const defaultOrbitTarget = new THREE.Vector3(0, 0, 0);
 
 onMounted(() => {
@@ -84,11 +99,17 @@ onMounted(() => {
   loadModel();
   animate();
   window.addEventListener("resize", onWindowResize);
+  if (containerRef.value && typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(onWindowResize);
+    resizeObserver.observe(containerRef.value);
+  }
   containerRef.value?.addEventListener("click", onCanvasClick);
   containerRef.value?.addEventListener("mousemove", onMouseMove);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  resizeObserver?.disconnect();
   window.removeEventListener("resize", onWindowResize);
   containerRef.value?.removeEventListener("click", onCanvasClick);
   containerRef.value?.removeEventListener("mousemove", onMouseMove);
@@ -98,8 +119,15 @@ onBeforeUnmount(() => {
     mixer.stopAllAction();
     mixer.removeEventListener("finished", onAnimationFinished);
   }
-  renderer.dispose();
-  controls.dispose();
+  daylight?.dispose();
+  if (model) disposeModel(model);
+  lightSprite?.material.map?.dispose();
+  lightSprite?.material.dispose();
+  lightLine?.geometry.dispose();
+  (lightLine?.material as THREE.Material | undefined)?.dispose();
+  directionalLight?.shadow.dispose();
+  controls?.dispose();
+  renderer?.dispose();
 });
 
 // Обработка движения мыши для тултипа
@@ -225,26 +253,44 @@ function onAnimationFinished() {
   emit("animationFinished");
 }
 
-// Позиция источника света
-watch(
-  () => props.lightPosition,
-  (pos) => {
-    if (!pos) return;
-    if (directionalLight) {
-      directionalLight.position.set(pos.x, pos.y, pos.z);
-    }
-    if (lightSprite) {
-      lightSprite.position.set(pos.x, pos.y, pos.z);
-    }
-    if (lightLine) {
-      const positions = lightLine.geometry.attributes.position as THREE.BufferAttribute;
-      positions.setXYZ(0, pos.x, pos.y, pos.z);
-      positions.needsUpdate = true;
-      lightLine.computeLineDistances();
-    }
-  },
-  { deep: true },
-);
+// Координаты UI задают направление; дистанция и shadow frustum зависят
+// от масштаба модели, поэтому работают и на редукторе, и на локомотиве.
+function updateKeyLight() {
+  if (!directionalLight) return;
+  const pos = props.lightPosition ?? { x: 5, y: 10, z: 7 };
+  const direction = new THREE.Vector3(pos.x, pos.y, pos.z);
+  if (direction.lengthSq() < 1e-6) direction.set(0, 1, 0);
+  // Не допускаем вырожденной тени при строго горизонтальном направлении.
+  direction.y = Math.max(direction.y, direction.length() * 0.06);
+  directionalLight.target.position.copy(defaultOrbitTarget);
+  directionalLight.position.copy(defaultOrbitTarget).addScaledVector(direction.normalize(), modelRadius * 3);
+  const shadowCamera = directionalLight.shadow.camera;
+  const extent = modelRadius * 1.65;
+  shadowCamera.left = shadowCamera.bottom = -extent;
+  shadowCamera.right = shadowCamera.top = extent;
+  shadowCamera.near = modelRadius * 0.05;
+  shadowCamera.far = modelRadius * 7;
+  shadowCamera.updateProjectionMatrix();
+  directionalLight.shadow.normalBias = modelRadius * 0.0015;
+  if (lightSprite) {
+    lightSprite.position.copy(directionalLight.position);
+    lightSprite.scale.set(modelRadius * 0.23, modelRadius * 0.23, 1);
+  }
+  if (lightLine) {
+    const positions = lightLine.geometry.attributes.position as THREE.BufferAttribute;
+    const p = directionalLight.position;
+    positions.setXYZ(0, p.x, p.y, p.z);
+    positions.setXYZ(1, defaultOrbitTarget.x, defaultOrbitTarget.y, defaultOrbitTarget.z);
+    positions.needsUpdate = true;
+    lightLine.geometry.computeBoundingSphere();
+    const mat = lightLine.material as THREE.LineDashedMaterial;
+    mat.dashSize = modelRadius * 0.12;
+    mat.gapSize = modelRadius * 0.08;
+    lightLine.computeLineDistances();
+  }
+}
+watch(() => props.lightPosition, updateKeyLight, { deep: true });
+watch(showGrid, (visible) => daylight?.setGrid(visible));
 
 // Видимость хелпера источника света
 watch(
@@ -311,7 +357,7 @@ function initScene() {
   // Camera
   camera = new THREE.PerspectiveCamera(
     60,
-    containerRef.value.clientWidth / containerRef.value.clientHeight,
+    Math.max(1, containerRef.value.clientWidth) / Math.max(1, containerRef.value.clientHeight),
     0.1,
     1000,
   );
@@ -319,11 +365,11 @@ function initScene() {
 
   // Renderer
   renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(
-    containerRef.value.clientWidth,
-    containerRef.value.clientHeight,
+    Math.max(1, containerRef.value.clientWidth),
+    Math.max(1, containerRef.value.clientHeight),
   );
-  renderer.setPixelRatio(window.devicePixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap; // Для красивых мягких краев тени
   containerRef.value.appendChild(renderer.domElement);
@@ -333,30 +379,18 @@ function initScene() {
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
 
-  // Lights
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
-  scene.add(ambientLight);
-
-  directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-  directionalLight.position.set(5, 10, 7);
-
+  // Основной свет + дневное окружение, отражения и заполняющие источники.
+  directionalLight = new THREE.DirectionalLight(0xfff3e2, 2.2);
   directionalLight.castShadow = true;
-
-  directionalLight.shadow.mapSize.width = 2048;
-  directionalLight.shadow.mapSize.height = 2048;
-
-  const d = 10;
-  directionalLight.shadow.camera.left = -d;
-  directionalLight.shadow.camera.right = d;
-  directionalLight.shadow.camera.top = d;
-  directionalLight.shadow.camera.bottom = -d;
-  directionalLight.shadow.camera.near = 0.5;
-  directionalLight.shadow.camera.far = 50;
-
-  scene.add(directionalLight);
+  directionalLight.shadow.mapSize.set(2048, 2048);
+  directionalLight.shadow.bias = -0.00015;
+  scene.add(directionalLight, directionalLight.target);
+  daylight = new DaylightRendering(renderer, scene, camera);
+  aoAvailable.value = daylight.aoAvailable;
 
   // Хелпер источника света (спрайт + линия к центру)
   lightHelperGroup = new THREE.Group();
+  lightHelperGroup.userData.skipAmbientOcclusion = true;
 
   const spriteTexture = createSunTexture();
   const spriteMat = new THREE.SpriteMaterial({
@@ -386,19 +420,43 @@ function initScene() {
   lightHelperGroup.visible = props.showLightHelper ?? true;
   scene.add(lightHelperGroup);
 
-  const planeGeometry = new THREE.PlaneGeometry(200, 200);
-  const planeMaterial = new THREE.ShadowMaterial({ opacity: 0.5 });
-  const plane = new THREE.Mesh(planeGeometry, planeMaterial);
-
-  plane.rotation.x = -Math.PI / 2;
-  plane.position.y = 0;
-  plane.receiveShadow = true;
-
-  scene.add(plane);
+  updateKeyLight();
 
   // Raycaster for picking
   raycaster = new THREE.Raycaster();
   mouse = new THREE.Vector2();
+}
+
+/** В исходном GLB редуктора нет ни одного материала. Нейтральная
+ *  металлическая подложка для демонстрации; импортированные материалы и
+ *  будущие авторские текстуры имеют приоритет. Сам GLB не меняется. */
+function applyReducerFallback(mesh: THREE.Mesh) {
+  const material = mesh.material;
+  if (!(material instanceof THREE.MeshStandardMaterial) || material.name ||
+      material.map || material.vertexColors || material.normalMap || material.roughnessMap ||
+      material.metalnessMap || material.aoMap) return;
+  // GLTFLoader использует белый материал с metalness=1/roughness=1,
+  // когда primitive.material отсутствует. Не трогаем заданные материалы.
+  if (!material.color.equals(new THREE.Color(0xffffff)) ||
+      material.metalness !== 1 || material.roughness !== 1) return;
+  const fallback = material.clone();
+  const name = mesh.name.toLowerCase();
+  fallback.name = "Металл (базовый)";
+  fallback.color.setHex(0xa6adb5);
+  fallback.metalness = 0.72;
+  fallback.roughness = 0.37;
+  if (name.includes("корпус") || name.includes("крышка")) {
+    fallback.name = "Корпус (базовый)";
+    fallback.color.setHex(0x747f89);
+    fallback.metalness = 0.45;
+    fallback.roughness = 0.6;
+  } else if (name.includes("манжет")) {
+    fallback.name = "Уплотнение (базовое)";
+    fallback.color.setHex(0x35383b);
+    fallback.metalness = 0;
+    fallback.roughness = 0.85;
+  }
+  mesh.material = fallback;
 }
 
 function applyEmbeddedVertexColors(mesh: THREE.Mesh) {
@@ -499,6 +557,52 @@ function getSourceTextureName(
   return first.map?.name || undefined;
 }
 
+/** Освобождаем GPU-ресурсы при переходе между уроками, включая поздний GLTF load. */
+function disposeModel(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    geometries.add(object.geometry);
+    for (const source of [object.material, (object as any).baseMaterial, (object as any).originalMaterial]) {
+      for (const material of Array.isArray(source) ? source : [source]) {
+        if (!(material instanceof THREE.Material)) continue;
+        materials.add(material);
+        Object.values(material).forEach((value) => {
+          if (value instanceof THREE.Texture) textures.add(value);
+        });
+      }
+    }
+  });
+  textures.forEach((texture) => texture.dispose());
+  materials.forEach((material) => material.dispose());
+  geometries.forEach((geometry) => geometry.dispose());
+}
+
+/** Кадрирование без изменения масштаба модели и её анимационных данных. */
+function fitModelView(box: THREE.Box3) {
+  if (box.isEmpty()) return;
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  modelRadius = Math.max(sphere.radius, 0.0001);
+  defaultOrbitTarget.copy(sphere.center);
+  const vertical = THREE.MathUtils.degToRad(camera.fov * 0.5);
+  const horizontal = Math.atan(Math.tan(vertical) * camera.aspect);
+  const distance = modelRadius * 1.12 / Math.sin(Math.min(vertical, horizontal));
+  camera.near = modelRadius * 0.005;
+  camera.far = Math.max(modelRadius * 120, distance * 10);
+  camera.position.copy(defaultOrbitTarget).addScaledVector(
+    new THREE.Vector3(1, 0.65, 1.2).normalize(), distance,
+  );
+  camera.updateProjectionMatrix();
+  controls.target.copy(defaultOrbitTarget);
+  controls.minDistance = modelRadius * 0.04;
+  controls.maxDistance = Math.max(modelRadius * 12, distance * 2);
+  controls.update();
+  daylight.fit(modelRadius, defaultOrbitTarget);
+  updateKeyLight();
+}
+
 function loadModel() {
   const loader = new GLTFLoader();
 
@@ -520,6 +624,7 @@ function loadModel() {
   loader.load(
     absolutePath,
     (gltf) => {
+      if (disposed) { disposeModel(gltf.scene); return; }
       model = gltf.scene;
 
       // Извлечь все детали модели
@@ -528,6 +633,9 @@ function loadModel() {
           child.castShadow = true;
           child.receiveShadow = true;
           applyEmbeddedVertexColors(child);
+          if (props.modelPath.includes("models/reductor/") && !gltf.parser.json.materials?.length) {
+            applyReducerFallback(child);
+          }
           if (props.modelPath.includes("81-775/81-775.glb")) {
             applyMetro2020FallbackColors(child);
           }
@@ -567,6 +675,8 @@ function loadModel() {
       model.position.x -= center.x;
       model.position.z -= center.z;
       model.position.y -= box.min.y;
+      model.updateMatrixWorld(true);
+      fitModelView(new THREE.Box3().setFromObject(model));
 
       // В glTF бывают «анимации» из одной статичной позы (например,
       // у 81-775 и TEM23). Воспроизводить там нечего.
@@ -614,23 +724,21 @@ function animate() {
   }
 
   controls.update();
-  renderer.render(scene, camera);
+  daylight.render(camera, Boolean(model) && ambientOcclusion.value);
 }
 
 function onWindowResize() {
-  if (!containerRef.value) return;
-
-  camera.aspect =
-    containerRef.value.clientWidth / containerRef.value.clientHeight;
+  if (!containerRef.value || disposed || !renderer) return;
+  const width = Math.max(1, containerRef.value.clientWidth);
+  const height = Math.max(1, containerRef.value.clientHeight);
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(
-    containerRef.value.clientWidth,
-    containerRef.value.clientHeight,
-  );
+  renderer.setSize(width, height);
+  daylight.resize(width, height);
 }
 
 function onCanvasClick(event: MouseEvent) {
-  if (!containerRef.value) return;
+  if (!containerRef.value || !model) return;
 
   const rect = containerRef.value.getBoundingClientRect();
   mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -753,10 +861,9 @@ function applyTexturePack(pack: TexturePack) {
 
     textureLoader.load(
       absoluteTexturePath,
-      (texture) => onLoad(texture),
+      (texture) => { if (disposed) texture.dispose(); else onLoad(texture); },
       undefined,
-      () =>
-        loadFirstAvailableTexture(texturePaths, onLoad, onMissing, attempt + 1),
+      () => { if (!disposed) loadFirstAvailableTexture(texturePaths, onLoad, onMissing, attempt + 1); },
     );
   };
   const applyPbrTexturesToPart = (part: ModelPart) => {
@@ -937,7 +1044,26 @@ function updatePartsVisibility(hiddenNodeIds: Set<string>) {
   width: 100%;
   height: 100%;
   position: relative;
+  overflow: hidden;
 }
+.render-options {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  gap: 12px;
+  padding: 6px 12px;
+  border: 1px solid rgba(100, 116, 139, 0.3);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.9);
+  color: #263445;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.render-options label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.render-options input { accent-color: #2563eb; }
 
 /* Стили тултипа */
 .model-tooltip {

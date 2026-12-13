@@ -66,7 +66,7 @@ export function useConfigurator(options: UseConfiguratorOptions) {
 
   const view = reactive({ focusOnSelectedPart: false });
   const light = reactive({ x: 5, y: 10, z: 7 });
-  const showLightHelper = ref(true);
+  const showLightHelper = ref(false);
 
   const panels = {
     sidebarOpen: ref(false),
