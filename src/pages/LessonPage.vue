@@ -20,7 +20,7 @@
         :href="catalogHref()"
         @click="onBack"
       >
-        ← Каталог моделей
+        ← К каталогу
       </a>
       <h1 class="lesson-title">{{ model.name }}</h1>
     </header>
@@ -40,6 +40,7 @@
           :selected-texture-pack="selectedTexturePack"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           :title="model.name"
           @select-part="selectPart"
           @select-texture-pack="selectTexturePack"
@@ -49,6 +50,7 @@
           @reset="resetLessonConfiguration"
           @light-position-change="updateLightPosition"
           @light-helper-toggle="showLightHelper = $event"
+          @toggle-lighting-ui="onToggleLightingUI"
         />
 
         <!-- Кнопка-закладка-->
@@ -57,8 +59,8 @@
           @click="toggleSidebar"
           :aria-label="
             panels.sidebarOpen.value
-              ? 'Закрыть панель конфигуратора'
-              : 'Открыть панель конфигуратора'
+              ? 'Закрыть панель настроек'
+              : 'Открыть панель настроек'
           "
           :aria-expanded="panels.sidebarOpen.value"
           aria-controls="configurator-sidebar"
@@ -120,7 +122,7 @@
         >
           <div class="focus-controls-panel">
             <div class="focus-controls-header">
-              <h3>Фокус</h3>
+              <h3>Вид модели</h3>
             </div>
             <div class="focus-controls-body">
               <label class="focus-control-label">
@@ -130,6 +132,10 @@
                   @change="toggleFocusMode"
                 />
                 Фокус на детали
+              </label>
+              <label class="edges-control-label" title="Отображать контуры и геометрические рёбра деталей">
+                <input type="checkbox" v-model="view.showPartEdges" />
+                Включить ребра
               </label>
             </div>
           </div>
@@ -142,12 +148,14 @@
           :selected-texture-pack="selectedTexturePack"
           :hidden-node-ids="hiddenNodeIds"
           :focus-on-selected-part="view.focusOnSelectedPart"
+          :show-part-edges="view.showPartEdges"
           :is-animation-playing="animation.isPlaying"
           :animation-time="animation.seekTime"
           :animation-speed="animation.speed"
           :animation-loop="animation.loop"
           :light-position="light"
           :show-light-helper="showLightHelper"
+          :show-lighting-ui="showLightingUI"
           @parts-loaded="onPartsLoaded"
           @part-click="selectPart"
           @animations-loaded="onAnimationsLoaded"
@@ -190,8 +198,8 @@
           @click="toggleInfoPanel"
           :aria-label="
             panels.infoPanelOpen.value
-              ? 'Закрыть информацию о модели'
-              : 'Открыть информацию о модели'
+              ? 'Закрыть панель информации о модели'
+              : 'Открыть панель информации о модели'
           "
           :aria-expanded="panels.infoPanelOpen.value"
           aria-controls="model-info-panel"
@@ -309,6 +317,7 @@ const {
   view,
   light,
   showLightHelper,
+  showLightingUI,
   panels,
   onPartsLoaded,
   onAnimationsLoaded,
@@ -349,6 +358,12 @@ function changePartMaterial(event: Event) {
 function resetLessonConfiguration() {
   polishedPartIds.value = new Set();
   resetConfiguration();
+}
+
+/** Тумблер блока освещения: состояние живёт в useConfigurator (и в
+ *  localStorage там же), сюда приходит только значение из сайдбара. */
+function onToggleLightingUI(value: boolean): void {
+  showLightingUI.value = value;
 }
 
 // Заголовок вкладки/фрейма в LMS: имя урока, а не «Конфигуратор».
@@ -514,7 +529,8 @@ watch(
 }
 
 /* В стиле чекбокса "Повтор" из AnimationControls */
-.focus-control-label {
+.focus-control-label,
+.edges-control-label {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -524,7 +540,8 @@ watch(
   user-select: none;
 }
 
-.focus-control-label input[type='checkbox'] {
+.focus-control-label input[type='checkbox'],
+.edges-control-label input[type='checkbox'] {
   width: 18px;
   height: 18px;
   cursor: pointer;
@@ -735,12 +752,14 @@ watch(
     font-size: 14px;
   }
 
-  .focus-control-label {
+  .focus-control-label,
+  .edges-control-label {
     font-size: 13px;
     gap: 6px;
   }
 
-  .focus-control-label input[type='checkbox'] {
+  .focus-control-label input[type='checkbox'],
+  .edges-control-label input[type='checkbox'] {
     width: 16px;
     height: 16px;
   }
