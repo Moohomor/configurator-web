@@ -904,15 +904,16 @@ function refreshPartMaterial(part: ModelPart) {
   }
 
   const materials = (Array.isArray(original) ? original : [original]).map((source) => {
-    const material = polished
-      ? new THREE.MeshStandardMaterial({
-          color: 0xc3c9cf,
-          metalness: 1,
-          roughness: 0.12,
-          envMap: getMetalEnvironment(),
-          side: source.side,
-        })
-      : source.clone();
+    let material: THREE.Material;
+    if (polished && source instanceof THREE.MeshStandardMaterial) {
+      material = source.clone();
+      (material as THREE.MeshStandardMaterial).color.setHex(0xc3c9cf);
+      (material as THREE.MeshStandardMaterial).metalness = 1;
+      (material as THREE.MeshStandardMaterial).roughness = 0.12;
+      (material as THREE.MeshStandardMaterial).envMap = getMetalEnvironment();
+    } else {
+      material = source.clone();
+    }
 
     if (selected && material instanceof THREE.MeshStandardMaterial) {
       material.emissive.setHex(0x4a90e2);
@@ -1001,95 +1002,109 @@ function applyTexturePack(pack: TexturePack) {
     if (!part.mesh) return;
 
     const baseMaterial = baseMaterials.get(part.id);
-    if (!(baseMaterial instanceof THREE.MeshStandardMaterial)) return;
-    const material = baseMaterial.clone();
+    const baseList = Array.isArray(baseMaterial) ? baseMaterial : [baseMaterial];
+    const standardList = baseList.filter(
+      (m): m is THREE.MeshStandardMaterial => m instanceof THREE.MeshStandardMaterial,
+    );
+    if (standardList.length === 0) return;
 
     const previous = originalMaterials.get(part.id);
-    originalMaterials.set(part.id, material);
+    const cloned = standardList.map((m) => m.clone());
+    originalMaterials.set(part.id, cloned.length === 1 ? cloned[0]! : cloned);
     refreshPartMaterial(part);
     if (previous instanceof THREE.Material && previous !== baseMaterial) previous.dispose();
 
-    const loadTexture = (
-      candidates: string[],
-      apply: (texture: THREE.Texture) => void,
-      onMissing?: () => void,
-    ) => {
-      loadFirstAvailableTexture(candidates, (texture) => {
-        if (disposed || originalMaterials.get(part.id) !== material) {
-          texture.dispose();
-          return;
-        }
-        apply(texture);
-        material.needsUpdate = true;
-        if (props.selectedPart?.id === part.id && !props.polishedPartIds.has(part.id)) {
-          refreshPartMaterial(part);
-        }
-      }, onMissing);
+    const texturize = (material: THREE.MeshStandardMaterial) => {
+      const loadTexture = (
+        candidates: string[],
+        apply: (texture: THREE.Texture) => void,
+        onMissing?: () => void,
+      ) => {
+        loadFirstAvailableTexture(candidates, (texture) => {
+          const current = originalMaterials.get(part.id);
+          const stillCurrent = Array.isArray(current)
+            ? current.includes(material)
+            : current === material;
+          if (disposed || !stillCurrent) {
+            texture.dispose();
+            return;
+          }
+          apply(texture);
+          material.needsUpdate = true;
+          if (props.selectedPart?.id === part.id && !props.polishedPartIds.has(part.id)) {
+            refreshPartMaterial(part);
+          }
+        }, onMissing);
+      };
+
+      loadTexture(
+        buildTextureCandidates(
+          part,
+          [
+            "_baseColor.png",
+            "_baseColor.jpg",
+            "_albedo.png",
+            "_albedo.jpg",
+          ],
+          true,
+        ),
+        (texture) => {
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.flipY = false;
+          material.map = texture;
+        },
+        () => {
+          if (!part.textureSource) return;
+          console.warn(
+            `[текстур-пак] ${pack.name}: нет baseColor для "${part.name}" ` +
+              `(материал "${part.materialName}", исходная текстура "${part.textureSource}")`,
+          );
+        },
+      );
+
+      loadTexture(
+        buildTextureCandidates(part, ["_metallic.png", "_metallic.jpg"]),
+        (texture) => {
+          texture.flipY = false;
+          material.metalness = 1;
+          material.metalnessMap = texture;
+        },
+      );
+
+      loadTexture(
+        buildTextureCandidates(part, [
+          "_roughness.png",
+          "_roughness.jpg",
+        ]),
+        (texture) => {
+          texture.flipY = false;
+          material.roughness = 1;
+          material.roughnessMap = texture;
+        },
+      );
+
+      loadTexture(
+        buildTextureCandidates(part, ["_normal.png", "_normal.jpg"]),
+        (texture) => {
+          texture.flipY = false;
+          material.normalMap = texture;
+        },
+      );
+
+      loadTexture(
+        buildTextureCandidates(part, ["_opacity.png", "_opacity.jpg"]),
+        (texture) => {
+          texture.flipY = false;
+          material.alphaMap = texture;
+          material.transparent = true;
+          material.depthWrite = false;
+        },
+      );
     };
 
-    loadTexture(
-      buildTextureCandidates(
-        part,
-        [
-          "_baseColor.png",
-          "_baseColor.jpg",
-          "_albedo.png",
-          "_albedo.jpg",
-        ],
-        true,
-      ),
-      (texture) => {
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.flipY = false;
-        material.map = texture;
-      },
-      () => {
-        if (!part.textureSource) return;
-        console.warn(
-          `[текстур-пак] ${pack.name}: нет baseColor для "${part.name}" ` +
-            `(материал "${part.materialName}", исходная текстура "${part.textureSource}")`,
-        );
-      },
-    );
-
-    loadTexture(
-      buildTextureCandidates(part, ["_metallic.png", "_metallic.jpg"]),
-      (texture) => {
-        texture.flipY = false;
-        material.metalness = 1;
-        material.metalnessMap = texture;
-      },
-    );
-
-    loadTexture(
-      buildTextureCandidates(part, [
-        "_roughness.png",
-        "_roughness.jpg",
-      ]),
-      (texture) => {
-        texture.flipY = false;
-        material.roughness = 1;
-        material.roughnessMap = texture;
-      },
-    );
-
-    loadTexture(
-      buildTextureCandidates(part, ["_normal.png", "_normal.jpg"]),
-      (texture) => {
-        texture.flipY = false;
-        material.normalMap = texture;
-      },
-    );
-
-    loadTexture(
-      buildTextureCandidates(part, ["_opacity.png", "_opacity.jpg"]),
-      (texture) => {
-        texture.flipY = false;
-        material.alphaMap = texture;
-        material.transparent = true;
-        material.depthWrite = false;
-      },
-    );
+    for (const material of cloned) {
+      texturize(material);
+    }
   };
 
   console.log(`Применяю текстур-пак: ${pack.name} (${pack.path})`);
