@@ -218,6 +218,17 @@
     "power": 1200
   },
   {
+    "id": "animated-wagon",
+    "name": "Вагон с анимацией открытия дверей",
+    "path": "models/animated-wagon/scene.glb",
+    "category": "metro-cars",
+    "subcategory": "Ключевые проекты",
+    "preview": "models/animated-wagon/preview.png",
+    "texturePacks": [],
+    "description": "Интерактивная 3D-модель вагона со встроенными материалами и анимацией открытия и закрытия дверей.",
+    "available": true
+  },
+  {
     "id": "metro-moscow-2024",
     "name": "Москва-2024",
     "category": "metro-cars",
