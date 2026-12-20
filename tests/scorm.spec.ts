@@ -64,6 +64,7 @@ test.describe("прямая ссылка на урок", () => {
     const lessons = [
       "loco-ep20",
       "loco-tem23",
+      "animated-wagon",
       "metro-moscow-2020",
       "ed4m_car",
       "train-ivolga-3",
