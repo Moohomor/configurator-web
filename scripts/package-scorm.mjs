@@ -30,18 +30,22 @@
  * текстуры попадают в пакет сами.
  * ===================================================================== */
 import {
+  closeSync,
   cpSync,
+  createReadStream,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { Zip, ZipDeflate } from "fflate";
 import { readLessons } from "./catalog.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -355,42 +359,77 @@ if (targets.includes("embed")) {
 /* ---------- ZIP-архивы ---------- */
 
 /**
- * ZIP только через Python zipfile: PowerShell Compress-Archive и .NET
- * ZipFile пишут записи с обратными слэшами, и LMS на Linux такой пакет
- * не импортирует. Не заменять.
+ * ZIP собирается fflate прямо из этого скрипта — внешнего интерпретатора не
+ * нужно. Раньше здесь звался Python (`python`/`python3`): на машине без него
+ * в PATH оставались только заглушки Microsoft Store, ошибка тонула в
+ * `stdio: "ignore"`, а скрипт завершался успешно без архива. Имена файлов
+ * берутся из walk() — уже с прямыми слэшами, как требует LMS на Linux
+ * (PowerShell Compress-Archive и .NET ZipFile пишут обратные слэши).
+ * Записи пишутся потоком файл за файлом: в памяти только текущий файл,
+ * а не весь пакет целиком. ZIP64 fflate берёт на себя сам.
  */
-function makeZip(srcDir, outPath) {
+async function makeZip(srcDir, outPath) {
   if (existsSync(outPath)) rmSync(outPath, { force: true });
-  const pythonArgs = [
-    "-c",
-    "import zipfile,os,sys; src,out=sys.argv[1],sys.argv[2]; z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f), os.path.relpath(os.path.join(r,f),src).replace(chr(92),'/')) for r,_,fs in os.walk(src) for f in fs]; z.close()",
-    srcDir,
-    outPath,
-  ];
-  for (const python of ["python", "python3"]) {
-    try {
-      execFileSync(python, pythonArgs, { cwd: ROOT, stdio: "ignore" });
-      break;
-    } catch {
-      /* Пробуем следующее имя интерпретатора. */
-    }
+  const files = walk(srcDir, srcDir);
+  if (files.length === 0) {
+    console.error(`Ошибка: в ${srcDir} нет файлов — нечего упаковывать в ZIP.`);
+    process.exit(1);
   }
-  return existsSync(outPath);
+
+  const fd = openSync(outPath, "w");
+  let streamError = null;
+  let finish;
+  const done = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const zip = new Zip((err, chunk, final) => {
+    if (err) {
+      streamError ??= err;
+      finish();
+    } else if (chunk) {
+      let offset = 0;
+      while (offset < chunk.length) offset += writeSync(fd, chunk, offset);
+    }
+    if (final) finish();
+  });
+
+  try {
+    for (const file of files) {
+      if (streamError) throw streamError;
+      const entry = new ZipDeflate(file, { level: 6 });
+      entry.mtime = statSync(join(srcDir, file)).mtime;
+      zip.add(entry);
+      for await (const chunk of createReadStream(join(srcDir, file))) {
+        entry.push(chunk);
+        if (streamError) throw streamError;
+      }
+      entry.push(new Uint8Array(), true);
+      if (streamError) throw streamError;
+    }
+    zip.end();
+    await done;
+    if (streamError) throw streamError;
+  } catch (error) {
+    closeSync(fd);
+    rmSync(outPath, { force: true });
+    console.error(
+      `Ошибка: не удалось создать ZIP ${outPath}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
+  closeSync(fd);
+
+  // Пустой архив — это 22 байта End of Central Directory без единого файла.
+  if (statSync(outPath).size <= 22) {
+    rmSync(outPath, { force: true });
+    console.error(`Ошибка: ZIP ${outPath} получился пустым.`);
+    process.exit(1);
+  }
 }
 
 console.log("Создаю ZIP-архивы ...");
-if (targets.includes("scorm") && !makeZip(OUT, ZIP)) {
-  console.warn("  Не удалось создать ZIP автоматически. Создайте вручную:");
-  console.warn(
-    "  Compress-Archive -Path scorm-package\\* -DestinationPath configurator-web-scorm2004.zip",
-  );
-}
-if (targets.includes("embed") && !makeZip(CONTENT, CONTENT_ZIP)) {
-  console.warn("  Не удалось создать контент-ZIP автоматически. Создайте вручную:");
-  console.warn(
-    "  Compress-Archive -Path content-package\\* -DestinationPath configurator-content.zip",
-  );
-}
+if (targets.includes("scorm")) await makeZip(OUT, ZIP);
+if (targets.includes("embed")) await makeZip(CONTENT, CONTENT_ZIP);
 
 function sizeMb(path) {
   return (existsSync(path) ? statSync(path).size / 1048576 : 0).toFixed(1);
