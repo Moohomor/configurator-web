@@ -103,7 +103,7 @@ LMS, когда обучающий уходит из урока.
 
 ## Сборка пакета
 
-Требования: Node.js 20+, npm 10+, Python (для ZIP).
+Требования: Node.js 20+, npm 10+.
 
 ```powershell
 npm.cmd install            # зависимости (один раз)
@@ -122,8 +122,9 @@ npm.cmd run build:embed    # приложение + контент-пакет (�
 Вручную: `npm.cmd run build` → `node scripts/package-scorm.mjs <режим>`,
 где режим — `scorm` / `embed` / `all`.
 
-> ZIP создаётся только Python `zipfile`. `Compress-Archive` и .NET `ZipFile`
-> пишут записи с обратными слэшами, и LMS на Linux такой пакет не импортирует.
+> ZIP собирается внутри Node (fflate) — Python не нужен. `Compress-Archive`
+> и .NET `ZipFile` пишут записи с обратными слэшами, и LMS на Linux такой
+> пакет не импортирует.
 
 ## Контент-пакет и встраивание в сторонний курс
 
